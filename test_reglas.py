@@ -135,30 +135,38 @@ def test_valor_texto_genera_alerta_calidad_del_dato(base, tmp_path):
 # ---------------------------------------------------------------------------
 # Mejoras v2: reinicio concurrente, campaña, carga múltiple y corrección de datos
 # ---------------------------------------------------------------------------
-def test_reinicio_concurrente_deja_1869(tmp_path):
+def test_escrituras_concurrentes_no_fallan(tmp_path):
+    # Varias sesiones escriben a la vez por la misma conexión: el candado evita "bad parameter or other API misuse"
     import threading
     import almacen as A
     con = A.conectar(str(tmp_path / "concurrente.db"))
-    A.registrar(con, "QA", "Administrador", "prueba", "antes del reinicio")
+    fila = R.normalizar(pd.DataFrame([{"fecha": "2023-01-01", "punto": "ET-0F", "parametro": "Sulfato",
+                                       "valor": 100, "unidad": "mg/L"}]))
     barrera = threading.Barrier(5)
     errores = []
 
-    def reiniciar():
+    def escribir(i):
         try:
             barrera.wait()
-            A.reiniciar(con)
+            A.insertar_con_carga(con, fila, f"U{i}", "prueba")
+            A.registrar(con, f"U{i}", "Operador", "prueba", "concurrente")
         except Exception as e:  # noqa: BLE001
             errores.append(repr(e))
 
-    hilos = [threading.Thread(target=reiniciar) for _ in range(5)]
+    hilos = [threading.Thread(target=escribir, args=(i,)) for i in range(5)]
     for h in hilos:
         h.start()
     for h in hilos:
         h.join()
     assert errores == []
-    assert con.execute("SELECT COUNT(*) FROM registros").fetchone()[0] == 1869
-    assert con.execute("SELECT COUNT(*) FROM bitacora").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM registros").fetchone()[0] == 1869 + 5
+    assert con.execute("SELECT COUNT(*) FROM bitacora").fetchone()[0] == 5
     con.close()
+
+
+def test_version_oficial_sin_funciones_de_borrado():
+    import almacen as A
+    assert not hasattr(A, "reiniciar") and not hasattr(A, "borrar_simulados")
 
 
 def _filas_campana(pares):
@@ -287,10 +295,9 @@ def test_carga_con_archivo_que_lanza_excepcion_no_bloquea(base, monkeypatch):
     assert r.loc["raro.csv", "error"].startswith("No se pudo procesar el archivo (KeyError)")
 
 
-DATOS_PRUEBA = os.path.join(os.path.expanduser("~"), "OneDrive", "Desktop", "pruyeba")
+DATOS_PRUEBA = os.path.join(os.path.dirname(__file__), "datos", "prueba")   # archivos de prueba del repo
 
 
-@pytest.mark.skipif(not os.path.isdir(DATOS_PRUEBA), reason="carpeta de datos de prueba no disponible")
 def test_carga_real_de_los_tres_archivos_de_prueba(base):
     nombres = ["2_anomalo_ene-mar_2023.csv", "5_excel_junio_2023.xlsx", "6_punto_vacio.csv"]
     archivos = [(n, open(os.path.join(DATOS_PRUEBA, n), "rb").read()) for n in nombres]
@@ -300,3 +307,377 @@ def test_carga_real_de_los_tres_archivos_de_prueba(base):
     assert (r.loc[nombres[0], "registros leídos"], r.loc[nombres[0], "inválidos"]) == (36, 0)
     assert (r.loc[nombres[1], "registros leídos"], r.loc[nombres[1], "inválidos"]) == (12, 0)
     assert r.loc[nombres[2], "observaciones"] == "Punto vacío"
+
+
+# ===========================================================================
+# Mejoras solicitadas por la profesora (cambios 1 a 5)
+# ===========================================================================
+import sqlite3  # noqa: E402
+
+import almacen as A  # noqa: E402
+
+
+# ---------------- Cambio 1: equipos uno por uno (Ecuación 1 por equipo) ----------------
+def _equipos(filas):
+    return pd.DataFrame(filas, columns=R.COLUMNAS_EQUIPO)
+
+
+def test_equipos_iniciales_dan_el_mismo_kwh_que_antes():
+    e = pd.DataFrame(R.EQUIPOS_INICIALES)
+    assert R.kwh_anual_equipos(e) == R.energia_kwh_anual(3, 30, 10, 8, 22) == 211.2   # exactamente igual
+    assert R.n_equipos_activos(e) == 3 + 1                                             # n_notebooks + router
+    assert R.resumen_equipos(e) == "3 Notebook + 1 Router"
+
+
+def test_ecuacion_1_por_equipo_con_especificaciones_distintas():
+    e = _equipos([("Notebook A", "Notebook", 2, 45.0, 6.0, 20, True),
+                  ("Monitor", "Monitor", 1, 25.0, 8.0, 22, True),
+                  ("Impresora vieja", "Impresora", 1, 300.0, 1.0, 4, False)])     # inactiva: no suma
+    por = R.energia_por_equipo(e)
+    assert list(por["kwh_anual"]) == pytest.approx([2 * 45 * 6 * 20 * 12 / 1000, 25 * 8 * 22 * 12 / 1000, 0.0])
+    assert R.kwh_anual_equipos(e) == pytest.approx(129.6 + 52.8)
+    assert por["aporte_pct"].sum() == pytest.approx(100.0)
+    assert R.n_equipos_activos(e) == 3
+
+
+def test_validacion_de_equipos_en_espanol():
+    e = _equipos([("N1", "Notebook", 1.5, 30.0, 8.0, 22, True),
+                  ("N2", "Notebook", 1, 0.0, 25.0, 32, True),
+                  ("", "Tostadora", -1, 30.0, 8.0, 22, True)])
+    errores = " ".join(R.validar_equipos(e))
+    assert "cantidad debe ser un número entero" in errores
+    assert "potencia debe ser mayor que 0" in errores
+    assert "como máximo 24" in errores and "como máximo 31" in errores
+    assert "falta el nombre" in errores and "el tipo debe ser uno de" in errores
+    assert R.validar_equipos(pd.DataFrame(R.EQUIPOS_INICIALES)) == []
+
+
+def test_matriz_usa_total_de_equipos_y_kwh():
+    v = {"ph_min": 7.0, "sulfato_pozo_mediana": 300.0, "sulfato_et0f_max": 100.0, "vcpu": 2,
+         "kwh_anual": 1500.0, "n_equipos": 12}
+    _, mp = R.calcular_matriz(v)
+    m = mp.set_index("ID")["M"]
+    assert (m["R3"], m["R4"]) == (2, 2)                  # 1.500 kWh/año > 1.000
+    assert (m["R1"], m["R2"], m["R10"]) == (2, 2, 2)     # 12 equipos > 10
+
+
+def test_guardar_equipos_agrega_modifica_quita_y_deja_bitacora(tmp_path):
+    con = A.conectar(str(tmp_path / "eq.db"))
+    e = A.leer_equipos(con)
+    assert len(e) == 2 and R.kwh_anual_equipos(e) == 211.2
+    e.loc[e["tipo"] == "Router", "potencia_w"] = 12.0                               # modificar
+    e = e[e["tipo"] != "Notebook"]                                                  # quitar
+    e = pd.concat([e, pd.DataFrame([{"id": None, "nombre": "Monitor 24\"", "tipo": "Monitor", "cantidad": 2,
+                                     "potencia_w": 20.0, "horas_dia": 8.0, "dias_mes": 22, "activo": True}])])
+    assert A.guardar_equipos(con, e, "Ana", "Encargado ambiental") == 3
+    nuevo = A.leer_equipos(con)
+    assert sorted(nuevo["tipo"]) == ["Monitor", "Router"]
+    eventos = [r[0] for r in con.execute("SELECT evento FROM bitacora")]
+    assert sorted(eventos) == ["Equipo agregado", "Equipo eliminado", "Equipo modificado"]
+    detalle = con.execute("SELECT detalle FROM bitacora WHERE evento='Equipo modificado'").fetchone()[0]
+    assert "potencia_w: 10 → 12" in detalle
+    with pytest.raises(ValueError, match="como máximo 24"):
+        A.guardar_equipos(con, nuevo.assign(horas_dia=30.0), "Ana", "Encargado ambiental")
+    con.close()
+    # al reabrir no se vuelven a sembrar los equipos iniciales
+    con = A.conectar(str(tmp_path / "eq.db"))
+    assert sorted(A.leer_equipos(con)["tipo"]) == ["Monitor", "Router"]
+    con.close()
+
+
+# ---------------- Cambio 2: capacidad de la base ----------------
+@pytest.mark.parametrize("pct, nivel", [(0, "Estable"), (69.9, "Estable"), (70, "Alerta"), (90, "Alerta"),
+                                        (90.1, "Crítico"), (120, "Crítico")])
+def test_rango_de_uso_de_la_base(pct, nivel):
+    assert R.rango_uso(pct, 70, 90)[0] == nivel
+
+
+def test_porcentaje_de_uso():
+    assert R.uso_pct(350, 500) == pytest.approx(70.0)
+    assert R.rango_uso(R.uso_pct(350, 500))[1:] == (70.0, 90.0)
+
+
+def test_crecimiento_y_proyeccion_de_llenado():
+    cargas = pd.DataFrame({"momento": ["2026-01-01 10:00", "2026-01-16 10:00", "2026-03-02 10:00"],
+                           "mb_antes": [10.0, 12.0, 13.0], "mb_despues": [12.0, 13.0, 16.0]})
+    c = R.crecimiento_cargas(cargas)
+    assert (c["n"], c["promedio"], c["minimo"], c["maximo"]) == (3, pytest.approx(2.0), 1.0, 3.0)
+    ritmo = R.ritmo_mb_mes(cargas)                       # 6 MB en 60 días
+    assert ritmo == pytest.approx(6 / (60 / R.DIAS_POR_MES))
+    # con 16 MB usados de 100 MB: faltan 54 MB para el 70 % y 84 MB para el 100 %
+    assert R.meses_hasta(16, 100, 70, ritmo) == pytest.approx(54 / ritmo)
+    assert R.meses_hasta(16, 100, 100, ritmo) == pytest.approx(84 / ritmo)
+    assert R.meses_hasta(80, 100, 70, ritmo) == 0.0     # ya alcanzado
+    assert pd.isna(R.ritmo_mb_mes(cargas.head(1)))        # una sola carga: sin datos suficientes
+    assert R.meses_hasta(16, 100, 70, 0.0) == float("inf")
+
+
+def test_cada_carga_queda_registrada(tmp_path):
+    con = A.conectar(str(tmp_path / "cargas.db"))
+    inicial = A.leer_cargas(con)
+    assert len(inicial) == 1 and inicial["n_registros"].iat[0] == 1869          # base inicial
+    df = R.normalizar(pd.DataFrame([{"fecha": "2023-01-01", "punto": "ET-0F", "parametro": "Sulfato",
+                                     "valor": 100 + i, "unidad": "mg/L"} for i in range(500)]))
+    A.insertar_con_carga(con, df, "Ana", "Archivo: prueba.csv")
+    c = A.leer_cargas(con).iloc[-1]
+    assert (c["usuario"], c["origen"], c["n_registros"]) == ("Ana", "Archivo: prueba.csv", 500)
+    assert c["mb_despues"] > c["mb_antes"] > 0
+    assert A.tamano_mb(con) == pytest.approx(c["mb_despues"])
+    con.close()
+
+
+def test_alerta_de_capacidad_con_su_rango():
+    assert R.alerta_capacidad(1.0, 500, 70, 90).empty                          # 0,2 %: Estable
+    a = R.alerta_capacidad(0.8, 1.0, 70, 90).iloc[0]                           # 80 %: Alerta
+    assert (a["tipo"], a["rango_min"], a["rango_max"], a["unidad"]) == (R.TIPO_CAPACIDAD, 70.0, 90.0, "%")
+    assert a["valor"] == pytest.approx(80.0)
+    c = R.alerta_capacidad(0.95, 1.0, 70, 90).iloc[0]                          # 95 %: Crítico, otra alerta
+    assert (c["rango_min"], c["rango_max"]) == (90.0, 100.0) and c["id"] != a["id"]
+    assert R.desvio(95, 90, 100, R.TIPO_CAPACIDAD) == (pytest.approx(5.0), pytest.approx(100 * 5 / 90))
+
+
+# ---------------- Cambio 3: formato chileno ----------------
+@pytest.mark.parametrize("x, kw, esperado", [
+    (1234.5, {}, "1.234,5"), (1234567.891, {"dec": 2}, "1.234.567,89"), (211.2, {"dec": 0}, "211"),
+    (7.0, {}, "7"), (0.02, {}, "0,02"), (-1234.5, {"dec": 1}, "-1.234,5"), (2022, {"miles": False}, "2022"),
+    (float("nan"), {}, "—"), (None, {}, "—"), (99.1, {"dec": 1, "suf": " %"}, "99,1 %")])
+def test_formato_chileno(x, kw, esperado):
+    assert R.fmt_num(x, **kw) == esperado
+
+
+def test_formato_de_fechas_y_tablas():
+    assert R.fmt_fecha("2022-10-15 10:00:00") == "15/10/2022 10:00"
+    assert R.fmt_fecha(pd.Timestamp("2022-10-15"), hora=False) == "15/10/2022"
+    df = pd.DataFrame({"id": [12345], "año": [2022], "valor": [1234.5], "n": [1869],
+                       "fecha": [pd.Timestamp("2022-04-08 10:10")]})
+    html = R.formato_cl(df).to_html()
+    for texto in (">12345<", ">2022<", ">1.234,5<", ">1.869<", ">08/04/2022 10:10<"):
+        assert texto in html
+    assert df["valor"].iat[0] == 1234.5                                         # los datos no cambian
+
+
+# ---------------- Cambio 4: cada alerta guarda su rango ----------------
+def test_rango_guardado_en_alerta_de_revision(base):
+    a = R.generar_alertas(base, "2022-02-28", 10)
+    rev = a[(a["tipo"] == "Revisión") & (a["punto"] == "Pozo 8/A") & (a["parametro"] == "Sulfato")].iloc[0]
+    b = R.linea_base(base, "2022-02-28").set_index(["punto", "clave"]).loc[("Pozo 8/A", "Sulfato")]
+    lo, hi = R.rango_ampliado(b["minimo"], b["maximo"], 10)
+    assert (rev["rango_min"], rev["rango_max"], rev["unidad"]) == (pytest.approx(lo), pytest.approx(hi), "mg/L")
+    assert not lo <= rev["valor"] <= hi                                         # el mismo rango que decidió
+
+
+def test_rango_guardado_en_superacion_normativa(base):
+    d = _con(base, [{"fecha": "2022-10-15", "punto": "ET-0F", "parametro": "Sulfato", "valor": 300,
+                     "unidad": "mg/L", "simulado": 1}])
+    a = R.generar_alertas(d, "2022-09-30").iloc[0]
+    assert pd.isna(a["rango_min"]) and a["rango_max"] == 250.0 and a["unidad"] == "mg/L"
+    t = R.columnas_rango_alertas(pd.DataFrame([a])).iloc[0]
+    assert t["Rango aceptado"] == "≤ 250 mg/L"
+    assert t["desvio"] == pytest.approx(50.0) and t["desvio_pct"] == pytest.approx(20.0)
+    assert t["Desvío"] == "+50 mg/L (+20,0 %)"
+
+
+def test_limite_et0f_configurable(base):
+    d = _con(base, [{"fecha": "2022-10-15", "punto": "ET-0F", "parametro": "Sulfato", "valor": 220,
+                     "unidad": "mg/L", "simulado": 1}])
+    assert not (R.generar_alertas(d, "2022-09-30")["tipo"] == "Posible superación normativa").any()
+    a = R.generar_alertas(d, "2022-09-30", limite_et0f=200)
+    assert list(a["tipo"]) == ["Posible superación normativa"] and a["rango_max"].iat[0] == 200
+
+
+def test_rango_guardado_en_calidad_del_dato(base):
+    d = _con(base, [{"fecha": "2022-10-15", "punto": "Laguna AO-3", "parametro": "pH", "valor": 15,
+                     "unidad": "unidad pH"},
+                    {"fecha": "2022-10-16", "punto": "ET-0F", "parametro": "Sulfato", "valor": -5, "unidad": "mg/L"},
+                    {"fecha": "2022-10-17", "punto": "ET-0F", "parametro": "Sulfato", "valor": 80, "unidad": "uS/cm"}])
+    a = R.generar_alertas(d, "2022-09-30").set_index("fecha")
+    assert tuple(a.loc[pd.Timestamp("2022-10-15"), ["rango_min", "rango_max", "unidad"]]) == (0.0, 14.0, "unidad pH")
+    neg = a.loc[pd.Timestamp("2022-10-16")]
+    assert neg["rango_min"] == 0.0 and pd.isna(neg["rango_max"])
+    unidad = a.loc[pd.Timestamp("2022-10-17")]                                  # unidad atípica: no aplica rango
+    assert pd.isna(unidad["rango_min"]) and pd.isna(unidad["rango_max"]) and pd.isna(unidad["unidad"])
+    t = R.columnas_rango_alertas(a.reset_index())
+    assert list(t["Rango aceptado"]) == ["0 – 14 unidad pH", "≥ 0 mg/L", "—"]
+
+
+def test_rango_se_guarda_en_la_base_y_alertas_antiguas_muestran_guion(base, tmp_path):
+    con = A.conectar(str(tmp_path / "al.db"))
+    d = _con(base, [{"fecha": "2022-10-15", "punto": "ET-0F", "parametro": "Sulfato", "valor": 300,
+                     "unidad": "mg/L"}])
+    A.sincronizar_alertas(con, R.generar_alertas(d, "2022-09-30"))
+    A.sincronizar_alertas(con, R.alerta_capacidad(0.9, 1.0, 70, 90))
+    con.execute("INSERT INTO alertas (id, tipo, punto, parametro, valor) VALUES ('viejo', 'Revisión', 'ET-0F', "
+                "'Sulfato', 99)")
+    con.commit()
+    t = R.columnas_rango_alertas(A.leer_alertas(con)).set_index("id")
+    assert t.loc["viejo", "Rango aceptado"] == "—" and t.loc["viejo", "Desvío"] == "—"
+    sup = t[t["tipo"] == "Posible superación normativa"].iloc[0]
+    assert sup["rango_max"] == 250.0 and sup["unidad"] == "mg/L"
+    cap = t[t["tipo"] == R.TIPO_CAPACIDAD].iloc[0]
+    assert (cap["rango_min"], cap["rango_max"], cap["Rango aceptado"]) == (70.0, 90.0, "70 – 90 %")
+    con.close()
+
+
+def test_tabla_de_rangos_vigentes(base):
+    t = R.rangos_vigentes(R.linea_base(base), 10).set_index(["Punto", "Parámetro"])
+    assert len(t) == 12
+    f = t.loc[("Pozo 8/A", "Sulfato")]
+    assert (f["Mínimo histórico"], f["Máximo histórico"]) == (pytest.approx(704.4), pytest.approx(1852.1))
+    assert f["Rango ampliado (máx.)"] == pytest.approx(1852.1 + 0.1 * (1852.1 - 704.4))
+    assert t.loc[("ET-0F", "Sulfato"), "Límite normativo"] == 250.0
+    assert pd.isna(t.loc[("Pozo 8/A", "Sulfato"), "Límite normativo"])
+
+
+# ---------------- Cambio 5: configuración persistente ----------------
+def test_configuracion_persiste_y_deja_bitacora(tmp_path):
+    ruta = str(tmp_path / "cfg.db")
+    con = A.conectar(ruta)
+    cfg = A.leer_config(con)
+    assert (cfg["margen_pct"], cfg["limite_sulfato_et0f"], cfg["capacidad_mb"]) == (10.0, 250.0, 500.0)
+    assert (cfg["cap_alerta_pct"], cfg["cap_critico_pct"]) == (70.0, 90.0)
+    assert cfg["corte_linea_base"] == pd.Timestamp("2022-09-27").date()          # fecha oficial
+    assert A.guardar_config(con, {"margen_pct": 15, "u_ph_u1": 6.5}, "Ana", "Encargado ambiental") == 2
+    con.close()
+    con2 = A.conectar(ruta)                                                        # otra sesión / reinicio
+    cfg2 = A.leer_config(con2)
+    assert cfg2["margen_pct"] == 15.0 and cfg2["u_ph_u1"] == 6.5
+    filas = con2.execute("SELECT usuario, evento, detalle FROM bitacora ORDER BY id").fetchall()
+    assert len(filas) == 1                                                         # UNA entrada con los 2 cambios
+    assert filas[0][:2] == ("Ana", "Cambio de configuración")
+    assert "[margen_pct]: 10 → 15" in filas[0][2] and "[u_ph_u1]: 6 → 6,5" in filas[0][2]
+    quien = con2.execute("SELECT modificado_por FROM configuracion WHERE clave='margen_pct'").fetchone()[0]
+    assert quien == "Ana"
+    with pytest.raises(ValueError, match="0 < Alerta < Crítico"):
+        A.guardar_config(con2, {"cap_alerta_pct": 95}, "Ana", "Administrador")
+    assert A.leer_config(con2)["cap_alerta_pct"] == 70.0                           # no se guardó nada
+    A.restablecer_config(con2, ["margen_pct"], "Ana", "Encargado ambiental")
+    assert A.leer_config(con2)["margen_pct"] == 10.0
+    con2.close()
+
+
+def test_guardar_sin_cambios_no_escribe_bitacora(tmp_path):
+    con = A.conectar(str(tmp_path / "cfg2.db"))
+    assert A.guardar_config(con, {"margen_pct": 10}, "Ana", "Administrador") == 0
+    assert con.execute("SELECT COUNT(*) FROM bitacora").fetchone()[0] == 0
+    con.close()
+
+
+# ---------------- Migración de una base antigua ----------------
+ESQUEMA_ANTIGUO = """
+CREATE TABLE registros (id INTEGER PRIMARY KEY AUTOINCREMENT, fuente TEXT, fecha TEXT, punto TEXT, parametro TEXT,
+    valor REAL, unidad TEXT, calificador TEXT, grupo TEXT, simulado INTEGER DEFAULT 0);
+CREATE TABLE alertas (id TEXT PRIMARY KEY, tipo TEXT, punto TEXT, parametro TEXT, fecha_dato TEXT, valor REAL,
+    criterio TEXT, simulado INTEGER, emitida TEXT, estado TEXT, responsable TEXT, decision TEXT, revisada TEXT,
+    accion TEXT, fecha_accion TEXT, verificacion TEXT, cerrada TEXT);
+CREATE TABLE bitacora (id INTEGER PRIMARY KEY AUTOINCREMENT, momento TEXT, usuario TEXT, rol TEXT, evento TEXT,
+    detalle TEXT);
+"""
+
+
+def test_migracion_de_base_antigua_sin_perder_datos(tmp_path):
+    ruta = str(tmp_path / "antigua.db")
+    c = sqlite3.connect(ruta)
+    c.executescript(ESQUEMA_ANTIGUO)
+    c.executemany("INSERT INTO registros (fuente, fecha, punto, parametro, valor, unidad, calificador, grupo, simulado)"
+                  " VALUES ('x', ?, 'ET-0F', 'Sulfato', ?, 'mg/L', 'Igual', 'Aniones mayoritarios', 0)",
+                  [(f"2022-0{m}-01 10:00:00", 100 + m) for m in range(1, 8)])
+    c.execute("INSERT INTO alertas (id, tipo, punto, parametro, fecha_dato, valor, criterio, simulado, emitida, estado)"
+              " VALUES ('a1', 'Revisión', 'ET-0F', 'Sulfato', '2022-07-01 10:00:00', 107, 'viejo', 0,"
+              " '2022-08-01 00:00:00', 'Cerrada')")
+    c.execute("INSERT INTO bitacora (momento, usuario, rol, evento, detalle) VALUES ('2022-08-01', 'QA', 'Operador',"
+              " 'prueba', 'antes')")
+    c.commit()
+    c.close()
+
+    con = A.conectar(ruta)
+    assert {"rango_min", "rango_max", "unidad"} <= set(A.columnas(con, "alertas"))
+    conteo = A.conteo_tablas(con)
+    assert (conteo["registros"], conteo["alertas"], conteo["bitacora"]) == (7, 1, 1)   # no se perdió nada
+    assert conteo["equipos"] == 2 and conteo["configuracion"] > 0 and conteo["cargas"] == 0
+    al = A.leer_alertas(con).iloc[0]
+    assert (al["estado"], al["criterio"]) == ("Cerrada", "viejo") and pd.isna(al["rango_min"])
+    assert R.columnas_rango_alertas(A.leer_alertas(con))["Rango aceptado"].iat[0] == "—"
+    assert A.leer_config(con)["corte_linea_base"] == R.CORTE_OFICIAL          # fecha oficial fija
+    assert R.kwh_anual_equipos(A.leer_equipos(con)) == 211.2
+    con.close()
+    # una segunda apertura no duplica nada (migración idempotente)
+    con = A.conectar(ruta)
+    assert A.conteo_tablas(con)["equipos"] == 2 and A.migrar(con) == []
+    con.close()
+
+
+def test_vacios_se_muestran_como_guion():
+    df = pd.DataFrame({"Potencia (W)": [30.0, None], "Equipo": ["Notebook", None], "Cantidad": [3, 4]})
+    d = R.vacios_como_texto(df)
+    assert list(d["Potencia (W)"]) == ["30", "—"] and list(d["Equipo"]) == ["Notebook", "—"]
+    assert d["Cantidad"].dtype.kind == "i"                    # sin vacíos: conserva el tipo numérico
+
+
+# ---------------------------------------------------------------------------
+# Ajustes: fecha de corte oficial, configuración guardada en bloque, restablecer equipos, datos de prueba
+# ---------------------------------------------------------------------------
+def test_corte_oficial_es_el_ultimo_dato_real_de_la_carga_inicial():
+    crudo = pd.read_csv(CSV)
+    assert pd.to_datetime(crudo["fecha"]).max().date() == R.CORTE_OFICIAL == pd.Timestamp("2022-09-27").date()
+
+
+def test_restablecer_corte_vuelve_a_la_fecha_oficial_aunque_haya_datos_nuevos(tmp_path):
+    con = A.conectar(str(tmp_path / "corte.db"))
+    nuevos = R.normalizar(pd.DataFrame([{"fecha": "2023-03-01", "punto": "ET-0F", "parametro": "Sulfato",
+                                         "valor": 320, "unidad": "mg/L"}]))
+    A.insertar_con_carga(con, nuevos, "Ana", "Archivo: nuevo.csv")                 # dato REAL posterior
+    A.guardar_config(con, {"corte_linea_base": "2023-06-30"}, "Ana", "Encargado ambiental")
+    A.restablecer_config(con, ["corte_linea_base"], "Ana", "Encargado ambiental")
+    corte = A.leer_config(con)["corte_linea_base"]
+    assert corte == pd.Timestamp("2022-09-27").date()                               # no el último dato cargado
+    dv = R.validar(A.leer_registros(con))
+    assert "Posible superación normativa" in set(R.generar_alertas(dv, corte)["tipo"])   # el dato nuevo alerta
+    con.close()
+
+
+def test_cambios_de_configuracion_se_comparan_normalizados():
+    actual = {"margen_pct": 10.0, "u_ph_u1": 6.0, "corte_linea_base": R.CORTE_OFICIAL}
+    assert R.cambios_config(actual, {"margen_pct": 10, "u_ph_u1": 6.0, "corte_linea_base": "2022-09-27"}) == {}
+    dif = R.cambios_config(actual, {"margen_pct": 15, "u_ph_u1": 6.0})
+    assert dif == {"margen_pct": (10.0, 15)}
+    assert R.detalle_cambios_config(dif) == ("Margen de tolerancia sobre el rango histórico (% del ancho) "
+                                             "[margen_pct]: 10 → 15")
+
+
+def test_configuracion_invalida_no_guarda_nada(tmp_path):
+    con = A.conectar(str(tmp_path / "inv.db"))
+    with pytest.raises(ValueError):
+        A.guardar_config(con, {"margen_pct": 20, "cap_alerta_pct": 95}, "Ana", "Administrador")   # 95 > 90
+    cfg = A.leer_config(con)
+    assert cfg["margen_pct"] == 10.0 and cfg["cap_alerta_pct"] == 70.0
+    assert con.execute("SELECT COUNT(*) FROM bitacora").fetchone()[0] == 0
+    con.close()
+
+
+def test_restablecer_equipos_iniciales(tmp_path):
+    con = A.conectar(str(tmp_path / "rest.db"))
+    assert A.restablecer_equipos(con, "Ana", "Encargado ambiental") is False         # ya eran los iniciales
+    e = A.leer_equipos(con).assign(potencia_w=50.0)
+    A.guardar_equipos(con, e, "Ana", "Encargado ambiental")
+    assert R.kwh_anual_equipos(A.leer_equipos(con)) != 211.2
+    assert A.restablecer_equipos(con, "Luis", "Administrador") is True
+    assert R.kwh_anual_equipos(A.leer_equipos(con)) == 211.2
+    ult = con.execute("SELECT usuario, evento, detalle FROM bitacora ORDER BY id DESC LIMIT 1").fetchone()
+    assert ult[:2] == ("Luis", "Equipos restablecidos") and "50 W" in ult[2] and "→" in ult[2]
+    con.close()
+
+
+def test_datos_de_prueba_estan_en_el_repo():
+    esperados = ["1_normal_oct-dic_2022.csv", "2_anomalo_ene-mar_2023.csv", "3_errores_abril_2023.csv",
+                 "4_formato_chileno_mayo_2023.csv", "5_excel_junio_2023.xlsx", "6_punto_vacio.csv",
+                 "LEEME_resultados_esperados.txt"]
+    assert all(os.path.isfile(os.path.join(DATOS_PRUEBA, n)) for n in esperados)
+
+
+def test_archivo_anomalo_genera_las_13_alertas_del_leeme(base):
+    # LEEME: con la línea base oficial (27/09/2022), 2_anomalo da 2 superaciones y 11 revisiones
+    datos = open(os.path.join(DATOS_PRUEBA, "2_anomalo_ene-mar_2023.csv"), "rb").read()
+    _, nuevos, _ = R.preparar_carga([("2_anomalo.csv", datos)], base[R.COLUMNAS])
+    d = R.validar(pd.concat([base[R.COLUMNAS], nuevos["2_anomalo.csv"]], ignore_index=True))
+    a = R.generar_alertas(d, R.CORTE_OFICIAL)
+    assert (a["tipo"] == "Posible superación normativa").sum() == 2 and (a["tipo"] == "Revisión").sum() == 11

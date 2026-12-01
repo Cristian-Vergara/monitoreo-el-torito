@@ -31,6 +31,9 @@ UNIDAD_CLAVE = {"pH": "unidad pH", "Conductividad": "uS/cm", "Sulfato": "mg/L"}
 KPI_CLAVE = {"pH": "K9", "Conductividad": "K10", "Sulfato": "K11"}
 
 LIMITE_SULFATO_ET0F = 250.0      # mg/L, límite de referencia de la RCA para ET-0F
+# Fecha de corte oficial de la línea base: último dato REAL de la carga inicial (datos/torito_4_puntos.csv).
+# Es fija: los datos que se carguen después se evalúan contra ella y pueden generar alertas.
+CORTE_OFICIAL = pd.Timestamp("2022-09-27").date()
 SULFATO_AGUA_NATURAL = 200.0     # mg/L, condición natural del acuífero según la RCA
 
 COLUMNAS = ["fuente", "fecha", "punto", "parametro", "valor", "unidad",
@@ -56,6 +59,111 @@ ALIAS_PUNTO = {
     "pozo": "Pozo 8/A", "pozo 8/a": "Pozo 8/A", "pozo n 8/a": "Pozo 8/A", "pozo n°8/a": "Pozo 8/A",
     "et-0f": "ET-0F", "et0f": "ET-0F", "estero": "ET-0F",
 }
+
+
+# Color fijo por punto de monitoreo (el mismo en el dashboard, el informe HTML y los gráficos nuevos).
+# Se evita el rojo, reservado para límites y alertas; los cuatro se leen sobre fondo claro y oscuro.
+COLOR_PUNTO = {"Laguna AO-3": "#2E86DE", "Dren AO-1": "#E67E22", "Pozo 8/A": "#8E44AD", "ET-0F": "#16A085"}
+
+
+# ---------------------------------------------------------------------------
+# 0. Formato chileno de números y fechas (solo para MOSTRAR; el código usa punto decimal)
+# ---------------------------------------------------------------------------
+def _es_vacio(x) -> bool:
+    if x is None or x is pd.NA or x is pd.NaT:
+        return True
+    try:
+        return bool(pd.isna(x))
+    except (TypeError, ValueError):
+        return False
+
+
+def fmt_num(x, dec: int | None = None, suf: str = "", miles: bool = True) -> str:
+    """Número con coma decimal y punto de miles: 1234.5 -> "1.234,5".
+
+    dec=None: hasta 3 decimales, sin ceros sobrantes (1234.5 -> "1.234,5"; 7.0 -> "7").
+    dec=n: exactamente n decimales (fmt_num(211.2, 0) -> "211"). miles=False: sin separador de miles
+    (para ID y años). Los vacíos se muestran como "—".
+    """
+    if _es_vacio(x):
+        return "—"
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return str(x)
+    if np.isinf(v):
+        return "∞"
+    if dec is None:
+        t = f"{v:,.3f}".rstrip("0").rstrip(".")
+    else:
+        t = f"{v:,.{dec}f}"
+    if t in ("-0", "-0.0"):
+        t = t[1:]
+    t = t.replace(",", "X").replace(".", ",").replace("X", "." if miles else "")
+    return t + suf
+
+
+def fmt_fecha(x, hora: bool = True) -> str:
+    """Fecha como dd/mm/aaaa (con hh:mm si hora=True). Vacío -> "—"."""
+    if _es_vacio(x) or (isinstance(x, str) and not x.strip()):
+        return "—"
+    t = pd.to_datetime(x, errors="coerce")
+    if pd.isna(t):
+        return str(x)
+    return t.strftime("%d/%m/%Y %H:%M" if hora else "%d/%m/%Y")
+
+
+# Columnas que se muestran sin separador de miles (identificadores y años)
+COLUMNAS_SIN_MILES = {"id", "ID", "año", "Año", "anio", "n.º", "N.º"}
+
+
+def vacios_como_texto(df: pd.DataFrame, decimales: dict | None = None, sin_miles=(), fechas_sin_hora=()):
+    """Copia de df donde las columnas con celdas vacías pasan a texto con formato chileno y "—" en los vacíos.
+
+    Streamlit muestra las celdas nulas como "None" aunque el Styler tenga na_rep; las demás columnas
+    conservan su tipo (y su orden numérico al ordenar la tabla)."""
+    fmts = _formateadores(df, decimales, sin_miles, fechas_sin_hora)
+    d = df.copy()
+    for c in d.columns:
+        if d[c].isna().any():
+            f = fmts.get(c)
+            d[c] = ["—" if _es_vacio(v) else (f(v) if f else str(v)) for v in d[c]]
+    return d
+
+
+def formato_cl(df: pd.DataFrame, decimales: dict | None = None, sin_miles=(), fechas_sin_hora=()):
+    """Styler de pandas con formato chileno para st.dataframe / st.table / informe.
+
+    - float -> coma decimal y punto de miles (decimales por columna en 'decimales', si no hasta 3);
+    - int -> punto de miles, salvo ID y años (COLUMNAS_SIN_MILES y 'sin_miles');
+    - fechas -> dd/mm/aaaa hh:mm (o dd/mm/aaaa si la columna está en 'fechas_sin_hora').
+    """
+    return df.style.format(_formateadores(df, decimales, sin_miles, fechas_sin_hora), na_rep="—")
+
+
+def _formateadores(df: pd.DataFrame, decimales: dict | None = None, sin_miles=(), fechas_sin_hora=()) -> dict:
+    """Función de formato chileno para cada columna de df (ver formato_cl)."""
+    decimales = decimales or {}
+    sin = COLUMNAS_SIN_MILES | set(sin_miles)
+    formatos = {}
+    for c in df.columns:
+        s = df[c]
+        if pd.api.types.is_bool_dtype(s):
+            formatos[c] = lambda v: "Sí" if v is True or v == 1 else ("No" if v is False or v == 0 else "—")
+        elif pd.api.types.is_datetime64_any_dtype(s):
+            formatos[c] = (lambda v, h=c not in fechas_sin_hora: fmt_fecha(v, hora=h))
+        elif pd.api.types.is_numeric_dtype(s):
+            entero = pd.api.types.is_integer_dtype(s)
+            formatos[c] = (lambda v, d=(0 if entero else decimales.get(c)), m=(c not in sin):
+                           fmt_num(v, d, miles=m))
+        else:
+            # columnas mixtas (texto y números, o con vacíos): vacíos como "—" y números con formato chileno
+            formatos[c] = (lambda v, d=decimales.get(c), m=(c not in sin):
+                           "—" if _es_vacio(v) else
+                           ("Sí" if v is True else "No" if v is False else
+                            fmt_num(v, d, miles=m) if isinstance(v, (int, float, np.integer, np.floating))
+                            else v))
+    return formatos
 
 
 def _sin_tildes(texto: str) -> str:
@@ -369,8 +477,8 @@ def validar(df: pd.DataFrame) -> pd.DataFrame:
         if k in lab_dia.index and lab_dia[k] > 0:
             razon = d.at[i, "valor"] / lab_dia[k]
             if razon < 0.2 or razon > 5:
-                d.at[i, "anomalo"] = (f"Conductividad de terreno ({d.at[i, 'valor']:g}) muy distinta "
-                                      f"de la de laboratorio del mismo día ({lab_dia[k]:g}); en revisión")
+                d.at[i, "anomalo"] = (f"Conductividad de terreno ({fmt_num(d.at[i, 'valor'])}) muy distinta "
+                                      f"de la de laboratorio del mismo día ({fmt_num(lab_dia[k])}); en revisión")
     return d
 
 
@@ -470,7 +578,32 @@ def id_alerta(punto, clave, fecha, tipo) -> str:
     return hashlib.sha1(base.encode()).hexdigest()[:10]
 
 
-def generar_alertas(dv: pd.DataFrame, corte, margen_pct: float = 10.0) -> pd.DataFrame:
+MIN_DATOS_RANGO = 3   # mínimo de mediciones de la línea base para emitir alertas de Revisión
+
+
+def rango_ampliado(minimo: float, maximo: float, margen_pct: float):
+    """Rango histórico ampliado por el margen (% de su ancho; si el ancho es 0, % del máximo)."""
+    ancho = (maximo - minimo) if maximo > minimo else abs(maximo)
+    tol = ancho * margen_pct / 100.0
+    return minimo - tol, maximo + tol
+
+
+def rango_calidad(motivo: str, clave: str):
+    """Rango válido de un dato inválido, cuando el motivo es un rango (si no, (None, None))."""
+    motivo = motivo or ""
+    if "pH fuera del rango" in motivo:
+        return 0.0, 14.0
+    if "Concentración negativa" in motivo:
+        return 0.0, None
+    return None, None
+
+
+COLUMNAS_ALERTA = ["tipo", "punto", "parametro", "fecha", "valor", "criterio", "simulado",
+                   "rango_min", "rango_max", "unidad"]
+
+
+def generar_alertas(dv: pd.DataFrame, corte, margen_pct: float = 10.0,
+                    limite_et0f: float = LIMITE_SULFATO_ET0F) -> pd.DataFrame:
     """Evalúa las mediciones posteriores a 'corte' contra la línea base hasta 'corte'.
 
     Tipos de alerta (umbral justificado):
@@ -478,6 +611,8 @@ def generar_alertas(dv: pd.DataFrame, corte, margen_pct: float = 10.0) -> pd.Dat
       - "Revisión": valor fuera del rango histórico del punto, ampliado en 'margen_pct' %.
       - "Calidad del dato": registro inválido o anómalo posterior al corte.
     Una alerta de revisión indica la necesidad de revisar, no un incumplimiento.
+    Cada alerta lleva el rango que debía cumplir el valor (rango_min, rango_max, unidad), el mismo que se
+    usó para decidir: así queda guardado al emitirla aunque después cambien el margen o la línea base.
     """
     base = linea_base(dv, corte).set_index(["punto", "clave"])
     corte = fin_del_dia(corte)
@@ -486,31 +621,128 @@ def generar_alertas(dv: pd.DataFrame, corte, margen_pct: float = 10.0) -> pd.Dat
     filas = []
     for _, r in nuevos.iterrows():
         p, c, v = r["punto"], r["clave"], r["valor"]
-        if p == "ET-0F" and c == "Sulfato" and v > LIMITE_SULFATO_ET0F:
+        if p == "ET-0F" and c == "Sulfato" and v > limite_et0f:
             filas.append(dict(tipo="Posible superación normativa", punto=p, parametro=c, fecha=r["fecha"],
-                              valor=v, criterio=f"Sulfato {v:g} mg/L > límite RCA de {LIMITE_SULFATO_ET0F:g} mg/L en ET-0F",
-                              simulado=r["simulado"]))
+                              valor=v, criterio=(f"Sulfato {fmt_num(v)} mg/L > límite RCA de "
+                                                 f"{fmt_num(limite_et0f)} mg/L en ET-0F"),
+                              simulado=r["simulado"], rango_min=None, rango_max=float(limite_et0f),
+                              unidad=UNIDAD_CLAVE[c]))
             continue
-        if (p, c) not in base.index or base.loc[(p, c), "n"] < 3:
+        if (p, c) not in base.index or base.loc[(p, c), "n"] < MIN_DATOS_RANGO:
             continue
         lo, hi = base.loc[(p, c), "minimo"], base.loc[(p, c), "maximo"]
-        ancho = (hi - lo) if hi > lo else abs(hi)
-        tol = ancho * margen_pct / 100.0
-        if v < lo - tol or v > hi + tol:
+        r_lo, r_hi = rango_ampliado(lo, hi, margen_pct)
+        if v < r_lo or v > r_hi:
             filas.append(dict(tipo="Revisión", punto=p, parametro=c, fecha=r["fecha"], valor=v,
-                              criterio=(f"{v:g} fuera del rango histórico [{lo:g}; {hi:g}] "
-                                        f"(+/- {margen_pct:g} % del ancho)"),
-                              simulado=r["simulado"]))
+                              criterio=(f"{fmt_num(v)} fuera del rango histórico [{fmt_num(lo)}; {fmt_num(hi)}] "
+                                        f"(+/- {fmt_num(margen_pct)} % del ancho)"),
+                              simulado=r["simulado"], rango_min=float(r_lo), rango_max=float(r_hi),
+                              unidad=UNIDAD_CLAVE[c]))
     # calidad del dato posterior al corte
     q = dv[(dv["fecha"] >= corte) & (~dv["valido"] | (dv["anomalo"] != "")) & dv["clave"].notna()]
     for _, r in q.iterrows():
+        r_lo, r_hi = rango_calidad(r["motivo"], r["clave"])
         filas.append(dict(tipo="Calidad del dato", punto=r["punto"], parametro=r["clave"], fecha=r["fecha"],
-                          valor=r["valor"], criterio=r["motivo"] or r["anomalo"], simulado=r["simulado"]))
-    a = pd.DataFrame(filas, columns=["tipo", "punto", "parametro", "fecha", "valor", "criterio", "simulado"])
+                          valor=r["valor"], criterio=r["motivo"] or r["anomalo"], simulado=r["simulado"],
+                          rango_min=r_lo, rango_max=r_hi,
+                          unidad=UNIDAD_CLAVE[r["clave"]] if (r_lo is not None or r_hi is not None) else None))
+    a = pd.DataFrame(filas, columns=COLUMNAS_ALERTA)
     if not a.empty:
         a.insert(0, "id", [id_alerta(*x) for x in zip(a["punto"], a["parametro"], a["fecha"], a["tipo"])])
     else:
         a.insert(0, "id", [])
+    return a
+
+
+def rangos_vigentes(base: pd.DataFrame, margen_pct: float, limite_et0f: float = LIMITE_SULFATO_ET0F) -> pd.DataFrame:
+    """Tabla "Rangos de alerta vigentes": por punto y parámetro, el rango histórico, el rango ampliado por el
+    margen (el que decide las alertas de Revisión) y el límite normativo si existe."""
+    filas = []
+    b = base.set_index(["punto", "clave"]) if not base.empty else None
+    for p in PUNTOS:
+        for c in CLAVES:
+            fila = {"Punto": p, "Parámetro": c, "Unidad": UNIDAD_CLAVE[c], "N.º datos": 0,
+                    "Mínimo histórico": np.nan, "Máximo histórico": np.nan,
+                    "Rango ampliado (mín.)": np.nan, "Rango ampliado (máx.)": np.nan,
+                    "Límite normativo": np.nan, "Observación": ""}
+            if b is not None and (p, c) in b.index:
+                lo, hi, n = b.loc[(p, c), "minimo"], b.loc[(p, c), "maximo"], int(b.loc[(p, c), "n"])
+                fila.update({"N.º datos": n, "Mínimo histórico": lo, "Máximo histórico": hi})
+                if n >= MIN_DATOS_RANGO:
+                    r_lo, r_hi = rango_ampliado(lo, hi, margen_pct)
+                    fila.update({"Rango ampliado (mín.)": r_lo, "Rango ampliado (máx.)": r_hi})
+                else:
+                    fila["Observación"] = f"Menos de {MIN_DATOS_RANGO} datos: no emite alertas de Revisión"
+            else:
+                fila["Observación"] = "Sin datos en la línea base"
+            if p == "ET-0F" and c == "Sulfato":
+                fila["Límite normativo"] = float(limite_et0f)
+                fila["Observación"] = (fila["Observación"] + "; " if fila["Observación"] else "") + \
+                    "Límite RCA N.º 02/2020 (máximo)"
+            filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def texto_rango(rmin, rmax, unidad=None) -> str:
+    """'12,3 – 250 mg/L', '≤ 250 mg/L', '≥ 0 mg/L' o '—' si la alerta no tiene rango guardado."""
+    u = f" {unidad}" if unidad and not _es_vacio(unidad) and str(unidad).strip() else ""
+    lo, hi = (None if _es_vacio(rmin) else float(rmin)), (None if _es_vacio(rmax) else float(rmax))
+    if lo is None and hi is None:
+        return "—"
+    if lo is None:
+        return f"≤ {fmt_num(hi)}{u}"
+    if hi is None:
+        return f"≥ {fmt_num(lo)}{u}"
+    return f"{fmt_num(lo)} – {fmt_num(hi)}{u}"
+
+
+def desvio(valor, rmin, rmax, tipo: str = ""):
+    """Cuánto se pasó el valor del rango aceptado: (unidades, %). (nan, nan) si no hay rango o valor.
+
+    - Bajo el mínimo: negativo (valor − mínimo); sobre el máximo: positivo (valor − máximo); dentro: 0.
+    - El % es relativo al límite que se pasó.
+    - "Capacidad de la base": el rango guardado es el rango de uso en que entró (p. ej. 70–90 %); el desvío
+      es cuánto supera el límite inferior de ese rango (el fin del rango Estable).
+    """
+    if _es_vacio(valor):
+        return np.nan, np.nan
+    v = float(valor)
+    lo, hi = (None if _es_vacio(rmin) else float(rmin)), (None if _es_vacio(rmax) else float(rmax))
+    if lo is None and hi is None:
+        return np.nan, np.nan
+    if tipo == TIPO_CAPACIDAD and lo is not None:
+        ref = lo
+    elif hi is not None and v > hi:
+        ref = hi
+    elif lo is not None and v < lo:
+        ref = lo
+    else:
+        return 0.0, 0.0
+    d = v - ref
+    return d, (100.0 * d / abs(ref) if ref != 0 else np.nan)
+
+
+def columnas_rango_alertas(alertas: pd.DataFrame) -> pd.DataFrame:
+    """Agrega 'Rango aceptado', 'Desvío' (texto), 'desvio' y 'desvio_pct' (números) a una tabla de alertas.
+
+    Las alertas antiguas, sin rango guardado, muestran '—' (no se inventan rangos)."""
+    a = alertas.copy()
+    for c in ("rango_min", "rango_max", "unidad"):
+        if c not in a.columns:
+            a[c] = None
+    a["valor"] = pd.to_numeric(a["valor"], errors="coerce")
+    a["Rango aceptado"] = [texto_rango(lo, hi, u) for lo, hi, u in zip(a["rango_min"], a["rango_max"], a["unidad"])]
+    dd = [desvio(v, lo, hi, t) for v, lo, hi, t in zip(a["valor"], a["rango_min"], a["rango_max"], a["tipo"])]
+    a["desvio"] = [x[0] for x in dd]
+    a["desvio_pct"] = [x[1] for x in dd]
+
+    def _txt(d, p, u):
+        if _es_vacio(d):
+            return "—"
+        uu = f" {u}" if u and not _es_vacio(u) and u != "%" else (" pp" if u == "%" else "")
+        signo = "+" if d > 0 else ""
+        return f"{signo}{fmt_num(d)}{uu}" + ("" if _es_vacio(p) else f" ({signo}{fmt_num(p, 1)} %)")
+    a["Desvío"] = [_txt(d, p, u) for d, p, u in zip(a["desvio"], a["desvio_pct"], a["unidad"])]
     return a
 
 
@@ -616,37 +848,36 @@ UMBRALES = {
 }
 
 
-def energia_kwh_anual(n_notebooks, w_notebook, w_router, horas_dia, dias_mes, meses=12) -> float:
-    """Ecuación 1 del informe: E = sum(n x P x h) / 1000."""
-    return (n_notebooks * w_notebook + w_router) * horas_dia * dias_mes * meses / 1000.0
-
-
-def calcular_matriz(variables: dict, umbrales: dict | None = None, ajustes: dict | None = None):
+def calcular_matriz(variables: dict, umbrales: dict | None = None, ajustes: dict | None = None,
+                    limite_et0f: float = LIMITE_SULFATO_ET0F):
     """Devuelve (matriz_tranque, matriz_plataforma) como DataFrames.
 
     variables: ph_min, sulfato_pozo_mediana, sulfato_et0f_max, kwh_anual, n_equipos, vcpu
+      (kwh_anual = total de la Ecuación 1 por equipo; n_equipos = total de equipos activos)
     ajustes: {ID: {"M":..,"E":..,"D":..}} para modificar filas sin regla de datos.
     """
     u = dict(UMBRALES, **(umbrales or {}))
     ajustes = ajustes or {}
     razon_pozo = variables["sulfato_pozo_mediana"] / SULFATO_AGUA_NATURAL
-    razon_et = variables["sulfato_et0f_max"] / LIMITE_SULFATO_ET0F
+    razon_et = variables["sulfato_et0f_max"] / limite_et0f
+    f = fmt_num
 
     reglas_m = {
         "ph": (m_por_umbral(variables["ph_min"], u["ph_u1"], u["ph_u2"], ascendente=False),
-               f"pH mínimo medido {variables['ph_min']:.2f} (M1 si ≥ {u['ph_u1']:g}; M3 si < {u['ph_u2']:g})"),
+               f"pH mínimo medido {f(variables['ph_min'], 2)} (M1 si ≥ {f(u['ph_u1'])}; M3 si < {f(u['ph_u2'])})"),
         "pozo": (m_por_umbral(razon_pozo, u["pozo_u1"], u["pozo_u2"]),
-                 f"Sulfato mediano del pozo {variables['sulfato_pozo_mediana']:.0f} mg/L = {razon_pozo:.1f} veces "
-                 f"el agua natural (200 mg/L) (M1 si ≤ {u['pozo_u1']:g}; M3 si > {u['pozo_u2']:g})"),
+                 f"Sulfato mediano del pozo {f(variables['sulfato_pozo_mediana'], 0)} mg/L = {f(razon_pozo, 1)} veces "
+                 f"el agua natural (200 mg/L) (M1 si ≤ {f(u['pozo_u1'])}; M3 si > {f(u['pozo_u2'])})"),
         "et0f": (m_por_umbral(razon_et, u["et0f_u1"], u["et0f_u2"]),
-                 f"Sulfato máximo en ET-0F {variables['sulfato_et0f_max']:.0f} mg/L = {100*razon_et:.0f} % del límite "
-                 f"RCA (M1 si ≤ {100*u['et0f_u1']:g} %; M3 si > {100*u['et0f_u2']:g} %)"),
+                 f"Sulfato máximo en ET-0F {f(variables['sulfato_et0f_max'], 0)} mg/L = {f(100*razon_et, 0)} % del "
+                 f"límite RCA de {f(limite_et0f)} mg/L (M1 si ≤ {f(100*u['et0f_u1'])} %; M3 si > {f(100*u['et0f_u2'])} %)"),
         "kwh": (m_por_umbral(variables["kwh_anual"], u["kwh_u1"], u["kwh_u2"]),
-                f"Consumo local estimado {variables['kwh_anual']:.0f} kWh/año (M1 si ≤ {u['kwh_u1']:g})"),
+                f"Consumo local estimado {f(variables['kwh_anual'], 0)} kWh/año, Ecuación 1 por equipo "
+                f"(M1 si ≤ {f(u['kwh_u1'])})"),
         "equipos": (m_por_umbral(variables["n_equipos"], u["equipos_u1"], u["equipos_u2"]),
-                    f"{variables['n_equipos']:g} equipos (M1 si ≤ {u['equipos_u1']:g})"),
+                    f"{f(variables['n_equipos'])} equipos activos (M1 si ≤ {f(u['equipos_u1'])})"),
         "vcpu": (m_por_umbral(variables["vcpu"], u["vcpu_u1"], u["vcpu_u2"]),
-                 f"Servidor de {variables['vcpu']:g} vCPU (M1 si ≤ {u['vcpu_u1']:g})"),
+                 f"Servidor de {f(variables['vcpu'])} vCPU (M1 si ≤ {f(u['vcpu_u1'])})"),
     }
 
     def _armar(filas, es_tranque):
@@ -685,3 +916,298 @@ def calcular_matriz(variables: dict, umbrales: dict | None = None, ajustes: dict
         return pd.DataFrame(out)
 
     return _armar(MATRIZ_TRANQUE, True), _armar(MATRIZ_PLATAFORMA, False)
+
+
+# ---------------------------------------------------------------------------
+# 5. Equipos de la plataforma (Ecuación 1 por equipo)
+# ---------------------------------------------------------------------------
+TIPOS_EQUIPO = ["Notebook", "Router", "Monitor", "Impresora", "Otro"]
+COLUMNAS_EQUIPO = ["nombre", "tipo", "cantidad", "potencia_w", "horas_dia", "dias_mes", "activo"]
+
+# Valores iniciales: los mismos que usaba la versión anterior (3 notebooks de 30 W + 1 router de 10 W,
+# ambos 8 h/día y 22 días/mes). Dan exactamente energia_kwh_anual(3, 30, 10, 8, 22) = 211,2 kWh/año
+# y 4 equipos (n_notebooks + 1 router).
+EQUIPOS_INICIALES = [
+    {"nombre": "Notebook del equipo de monitoreo", "tipo": "Notebook", "cantidad": 3, "potencia_w": 30.0,
+     "horas_dia": 8.0, "dias_mes": 22, "activo": True},
+    {"nombre": "Router de la oficina", "tipo": "Router", "cantidad": 1, "potencia_w": 10.0,
+     "horas_dia": 8.0, "dias_mes": 22, "activo": True},
+]
+
+
+def energia_kwh_anual(n_notebooks, w_notebook, w_router, horas_dia, dias_mes, meses=12) -> float:
+    """Ecuación 1 de la versión anterior (n notebooks iguales + 1 router). Se conserva como referencia."""
+    return (n_notebooks * w_notebook + w_router) * horas_dia * dias_mes * meses / 1000.0
+
+
+def _es_activo(v) -> bool:
+    if _es_vacio(v):
+        return False
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "sí", "si", "verdadero")
+    return bool(v)
+
+
+def validar_equipos(equipos: pd.DataFrame) -> list:
+    """Errores (en español) de la tabla de equipos; lista vacía si es válida.
+
+    Cantidad entera ≥ 0; potencia y horas > 0; horas ≤ 24; días entre 1 y 31; nombre y tipo obligatorios."""
+    errores = []
+    for i, (_, f) in enumerate(equipos.iterrows(), start=1):
+        nombre = texto_limpio(f.get("nombre"))
+        et = f"Fila {i}" + (f" ({nombre})" if nombre else "")
+        if not nombre:
+            errores.append(f"{et}: falta el nombre del equipo.")
+        if texto_limpio(f.get("tipo")) not in TIPOS_EQUIPO:
+            errores.append(f"{et}: el tipo debe ser uno de {', '.join(TIPOS_EQUIPO)}.")
+        cant = a_numero(f.get("cantidad")) if isinstance(f.get("cantidad"), str) else f.get("cantidad")
+        if _es_vacio(cant) or float(cant) < 0 or float(cant) != int(float(cant)):
+            errores.append(f"{et}: la cantidad debe ser un número entero mayor o igual a 0.")
+        pot = f.get("potencia_w")
+        if _es_vacio(pot) or float(pot) <= 0:
+            errores.append(f"{et}: la potencia debe ser mayor que 0 W.")
+        hor = f.get("horas_dia")
+        if _es_vacio(hor) or float(hor) <= 0 or float(hor) > 24:
+            errores.append(f"{et}: las horas de uso por día deben ser mayores que 0 y como máximo 24.")
+        dias = f.get("dias_mes")
+        if _es_vacio(dias) or float(dias) <= 0 or float(dias) > 31:
+            errores.append(f"{et}: los días de uso por mes deben ser mayores que 0 y como máximo 31.")
+    return errores
+
+
+def energia_por_equipo(equipos: pd.DataFrame) -> pd.DataFrame:
+    """Ecuación 1 por equipo: kWh/año = cantidad · potencia_w · horas_dia · dias_mes · 12 / 1000.
+
+    Devuelve la tabla con la columna 'kwh_anual' (0 para equipos inactivos) y 'aporte_pct'."""
+    e = equipos.copy()
+    for c in ("cantidad", "potencia_w", "horas_dia", "dias_mes"):
+        e[c] = pd.to_numeric(e[c], errors="coerce").fillna(0)
+    e["activo"] = e["activo"].map(_es_activo) if len(e) else pd.Series(dtype=bool)
+    e["kwh_anual"] = np.where(e["activo"], e["cantidad"] * e["potencia_w"] * e["horas_dia"] * e["dias_mes"]
+                              * 12 / 1000.0, 0.0)
+    total = e["kwh_anual"].sum()
+    e["aporte_pct"] = 100 * e["kwh_anual"] / total if total > 0 else 0.0
+    return e
+
+
+def kwh_anual_equipos(equipos: pd.DataFrame) -> float:
+    """Total de la Ecuación 1 de los equipos activos (R3, R4 y K4).
+
+    Se suman los Wh/año y se divide por 1000 al final (igual que la fórmula anterior): así los equipos
+    iniciales dan exactamente 211,2 kWh/año, sin diferencias de redondeo."""
+    if not len(equipos):
+        return 0.0
+    e = energia_por_equipo(equipos)
+    wh = (e["cantidad"] * e["potencia_w"] * e["horas_dia"] * e["dias_mes"] * 12)[e["activo"]].sum()
+    return float(wh) / 1000.0
+
+
+def n_equipos_activos(equipos: pd.DataFrame) -> int:
+    """Total de equipos activos (suma de cantidades; R1, R2, R10 y K6)."""
+    if not len(equipos):
+        return 0
+    e = energia_por_equipo(equipos)
+    return int(e.loc[e["activo"], "cantidad"].sum())
+
+
+def resumen_equipos(equipos: pd.DataFrame) -> str:
+    """Texto para K6: '3 Notebook + 1 Router' (solo activos)."""
+    if not len(equipos):
+        return "Sin equipos"
+    e = energia_por_equipo(equipos)
+    e = e[e["activo"] & (e["cantidad"] > 0)]
+    if e.empty:
+        return "Sin equipos activos"
+    por_tipo = e.groupby("tipo", sort=False)["cantidad"].sum()
+    return " + ".join(f"{int(n)} {t}" for t, n in por_tipo.items())
+
+
+# ---------------------------------------------------------------------------
+# 6. Configuración oficial (guardada en la base, compartida por todos los usuarios)
+# ---------------------------------------------------------------------------
+# clave: (valor por defecto, tipo, descripción)
+CONFIG_DEFECTO = {
+    "margen_pct": (10.0, "float", "Margen de tolerancia sobre el rango histórico (% del ancho)"),
+    "corte_linea_base": (CORTE_OFICIAL, "fecha", "Fecha de corte de la línea base (oficial: 27/09/2022)"),
+    "limite_sulfato_et0f": (LIMITE_SULFATO_ET0F, "float", "Límite de sulfato en ET-0F, RCA N.º 02/2020 (mg/L)"),
+    **{f"u_{k}": (float(v), "float", f"Umbral de magnitud {k}") for k, v in UMBRALES.items()},
+    "capacidad_mb": (500.0, "float", "Capacidad contratada de la base de datos (MB), ref. plan gratuito en la nube"),
+    "cap_alerta_pct": (70.0, "float", "Uso de la base desde el cual el rango es Alerta (%)"),
+    "cap_critico_pct": (90.0, "float", "Uso de la base sobre el cual el rango es Crítico (%)"),
+}
+# Quién puede modificar cada grupo de claves
+CLAVES_CAPACIDAD = ["capacidad_mb", "cap_alerta_pct", "cap_critico_pct"]
+CLAVES_ALERTAS = ["margen_pct", "corte_linea_base", "limite_sulfato_et0f"]
+CLAVES_UMBRALES = [f"u_{k}" for k in UMBRALES]
+
+
+def config_desde_texto(clave: str, texto):
+    """Convierte el texto guardado en la base al tipo de la clave (si no se puede, usa el valor por defecto)."""
+    defecto, tipo, _ = CONFIG_DEFECTO[clave]
+    if _es_vacio(texto) or str(texto).strip() == "":
+        return defecto
+    try:
+        if tipo == "float":
+            return float(texto)
+        if tipo == "int":
+            return int(float(texto))
+        if tipo == "fecha":
+            return pd.Timestamp(texto).date()
+    except (TypeError, ValueError):
+        return defecto
+    return texto
+
+
+def config_a_texto(clave: str, valor) -> str:
+    tipo = CONFIG_DEFECTO[clave][1]
+    if _es_vacio(valor) or valor == "":
+        return ""
+    if tipo == "fecha":
+        return pd.Timestamp(valor).strftime("%Y-%m-%d")
+    if tipo == "float":
+        return repr(float(valor))
+    return str(valor)
+
+
+def validar_config(cfg: dict) -> list:
+    """Errores de una configuración completa (en español)."""
+    e = []
+    if not 0 <= cfg["margen_pct"] <= 100:
+        e.append("El margen de tolerancia debe estar entre 0 y 100 %.")
+    if cfg["limite_sulfato_et0f"] <= 0:
+        e.append("El límite de sulfato en ET-0F debe ser mayor que 0 mg/L.")
+    if cfg["capacidad_mb"] <= 0:
+        e.append("La capacidad de la base debe ser mayor que 0 MB.")
+    if not 0 < cfg["cap_alerta_pct"] < cfg["cap_critico_pct"] <= 100:
+        e.append("Los rangos de uso deben cumplir 0 < Alerta < Crítico ≤ 100 %.")
+    for a, b in [("ph_u2", "ph_u1"), ("pozo_u1", "pozo_u2"), ("et0f_u1", "et0f_u2"), ("kwh_u1", "kwh_u2"),
+                 ("equipos_u1", "equipos_u2"), ("vcpu_u1", "vcpu_u2")]:
+        if cfg[f"u_{a}"] > cfg[f"u_{b}"]:
+            e.append(f"Umbral {a} debe ser menor o igual que {b}.")
+    return e
+
+
+def texto_config(clave: str, valor) -> str:
+    """Valor de configuración para mostrar (fecha dd/mm/aaaa o número en formato chileno)."""
+    v = config_desde_texto(clave, config_a_texto(clave, valor))
+    return fmt_fecha(v, hora=False) if CONFIG_DEFECTO[clave][1] == "fecha" else fmt_num(v)
+
+
+def cambios_config(actual: dict, propuesta: dict) -> dict:
+    """Claves de 'propuesta' cuyo valor difiere del guardado en 'actual' (comparación normalizada:
+    10 y 10.0 son iguales). Devuelve {clave: (anterior, nuevo)}."""
+    return {k: (actual[k], v) for k, v in propuesta.items()
+            if k in CONFIG_DEFECTO and config_a_texto(k, v) != config_a_texto(k, actual[k])}
+
+
+def detalle_cambios_config(cambios: dict) -> str:
+    """Texto de UNA entrada de bitácora con todos los cambios: 'Margen ... [margen_pct]: 10 → 15; ...'."""
+    return "; ".join(f"{CONFIG_DEFECTO[k][2]} [{k}]: {texto_config(k, a)} → {texto_config(k, b)}"
+                     for k, (a, b) in cambios.items())
+
+
+def umbrales_de_config(cfg: dict) -> dict:
+    return {k: cfg[f"u_{k}"] for k in UMBRALES}
+
+
+# ---------------------------------------------------------------------------
+# 7. Capacidad de la base de datos y proyección de llenado
+# ---------------------------------------------------------------------------
+TIPO_CAPACIDAD = "Capacidad de la base"
+RANGOS_USO = ["Estable", "Alerta", "Crítico"]
+COLOR_RANGO_USO = {"Estable": "#2E9E6B", "Alerta": "#E0A800", "Crítico": "#C0392B"}
+
+
+def uso_pct(mb_usados: float, capacidad_mb: float) -> float:
+    return 100.0 * mb_usados / capacidad_mb if capacidad_mb and capacidad_mb > 0 else float("nan")
+
+
+def rango_uso(pct: float, alerta_pct: float = 70.0, critico_pct: float = 90.0):
+    """('Estable'|'Alerta'|'Crítico', límite inferior, límite superior) del rango en que está el uso.
+
+    Estable < alerta_pct; Alerta entre alerta_pct y critico_pct (incluidos); Crítico > critico_pct."""
+    if pct < alerta_pct:
+        return "Estable", 0.0, float(alerta_pct)
+    if pct <= critico_pct:
+        return "Alerta", float(alerta_pct), float(critico_pct)
+    return "Crítico", float(critico_pct), 100.0
+
+
+def crecimiento_cargas(cargas: pd.DataFrame) -> dict:
+    """Crecimiento de la base por carga (MB): promedio, mínimo, máximo y n.º de cargas."""
+    if cargas is None or cargas.empty:
+        return {"n": 0, "promedio": np.nan, "minimo": np.nan, "maximo": np.nan, "total": 0.0}
+    c = pd.to_numeric(cargas["mb_despues"], errors="coerce") - pd.to_numeric(cargas["mb_antes"], errors="coerce")
+    c = c.dropna()
+    if c.empty:
+        return {"n": 0, "promedio": np.nan, "minimo": np.nan, "maximo": np.nan, "total": 0.0}
+    return {"n": int(len(c)), "promedio": float(c.mean()), "minimo": float(c.min()), "maximo": float(c.max()),
+            "total": float(c.sum())}
+
+
+DIAS_POR_MES = 30.4375
+
+
+def ritmo_mb_mes(cargas: pd.DataFrame) -> float:
+    """Crecimiento de la base en MB por mes, al ritmo de las cargas registradas.
+
+    = suma del crecimiento de las cargas / meses entre la primera y la última carga. Se necesitan al menos
+    2 cargas; si ocurrieron el mismo día, el período se toma como 1 día (ritmo alto, proyección conservadora).
+    Devuelve nan si no hay datos suficientes."""
+    if cargas is None or len(cargas) < 2:
+        return float("nan")
+    t = pd.to_datetime(cargas["momento"], errors="coerce").dropna()
+    if len(t) < 2:
+        return float("nan")
+    dias = max((t.max() - t.min()).total_seconds() / 86400.0, 1.0)
+    return crecimiento_cargas(cargas)["total"] / (dias / DIAS_POR_MES)
+
+
+def meses_hasta(mb_actual: float, capacidad_mb: float, pct_objetivo: float, ritmo: float) -> float:
+    """Meses hasta que el uso llegue a pct_objetivo (%) al ritmo dado (MB/mes).
+
+    0 si ya se alcanzó; inf si la base no crece; nan si no hay ritmo."""
+    objetivo = capacidad_mb * pct_objetivo / 100.0
+    if mb_actual >= objetivo:
+        return 0.0
+    if _es_vacio(ritmo):
+        return float("nan")
+    if ritmo <= 0:
+        return float("inf")
+    return (objetivo - mb_actual) / ritmo
+
+
+def texto_meses(m: float) -> str:
+    if _es_vacio(m):
+        return "Sin datos suficientes (se necesitan 2 cargas)"
+    if np.isinf(m):
+        return "No se llena al ritmo actual"
+    if m == 0:
+        return "Ya alcanzado"
+    if m < 1:
+        return f"{fmt_num(m * DIAS_POR_MES, 0)} días"
+    if m >= 120:
+        return f"{fmt_num(m / 12, 0)} años"
+    return f"{fmt_num(m, 1)} meses"
+
+
+def alerta_capacidad(mb_usados: float, capacidad_mb: float, alerta_pct: float, critico_pct: float,
+                     momento=None) -> pd.DataFrame:
+    """Alerta de tipo 'Capacidad de la base' si el uso está en Alerta o Crítico (vacía si está Estable).
+
+    El ID depende del rango y de la capacidad: mientras el uso siga en el mismo rango con la misma capacidad
+    es la misma alerta (conserva su ciclo); si pasa de Alerta a Crítico o cambia la capacidad, se emite otra."""
+    pct = uso_pct(mb_usados, capacidad_mb)
+    columnas = ["id"] + COLUMNAS_ALERTA
+    if _es_vacio(pct):
+        return pd.DataFrame(columns=columnas)
+    nivel, lo, hi = rango_uso(pct, alerta_pct, critico_pct)
+    if nivel == "Estable":
+        return pd.DataFrame(columns=columnas)
+    momento = pd.Timestamp(momento) if momento is not None else pd.Timestamp.now().floor("s")
+    ida = hashlib.sha1(f"capacidad|{nivel}|{lo:g}|{hi:g}|{capacidad_mb:g}".encode()).hexdigest()[:10]
+    criterio = (f"Uso de la base {fmt_num(pct, 1)} % ({fmt_num(mb_usados, 2)} de {fmt_num(capacidad_mb)} MB): "
+                f"rango {nivel} ({fmt_num(lo)}–{fmt_num(hi)} %). Evaluar ampliar la capacidad.")
+    return pd.DataFrame([{"id": ida, "tipo": TIPO_CAPACIDAD, "punto": "Base de datos", "parametro": "Uso de la base",
+                          "fecha": momento, "valor": float(pct), "criterio": criterio, "simulado": 0,
+                          "rango_min": lo, "rango_max": hi, "unidad": "%"}], columns=columnas)

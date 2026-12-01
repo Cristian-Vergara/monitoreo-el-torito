@@ -1,0 +1,7 @@
+fecha;punto;parametro;valor;unidad;calificador;fuente;simulado
+10/05/2023 10:00;Laguna AO-3;pH;7,4;unidad pH;Igual;Datos de prueba;1
+10/05/2023 10:00;Laguna AO-3;Conductividad;2.950;µS/cm;Igual;Datos de prueba;1
+10/05/2023 10:00;Laguna AO-3;Sulfato;1400,5;mg/L;Igual;Datos de prueba;1
+24/05/2023 10:00;ET-0F;pH;8,1;unidad pH;Igual;Datos de prueba;1
+24/05/2023 10:00;ET-0F;Conductividad;480;µS/cm;Igual;Datos de prueba;1
+24/05/2023 10:00;ET-0F;Sulfato;85,2;mg/L;Igual;Datos de prueba;1

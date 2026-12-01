@@ -1,0 +1,37 @@
+fecha,punto,parametro,valor,unidad,calificador,fuente,simulado
+2022-10-12 10:00,Laguna AO-3,pH,7.8,unidad pH,Igual,Datos de prueba,1
+2022-10-12 10:00,Laguna AO-3,Conductividad,2950.0,uS/cm,Igual,Datos de prueba,1
+2022-10-12 10:00,Laguna AO-3,Sulfato,1400.0,mg/L,Igual,Datos de prueba,1
+2022-10-12 10:00,Dren AO-1,pH,7.0,unidad pH,Igual,Datos de prueba,1
+2022-10-12 10:00,Dren AO-1,Conductividad,3000.0,uS/cm,Igual,Datos de prueba,1
+2022-10-12 10:00,Dren AO-1,Sulfato,1500.0,mg/L,Igual,Datos de prueba,1
+2022-10-12 10:00,Pozo 8/A,pH,7.5,unidad pH,Igual,Datos de prueba,1
+2022-10-12 10:00,Pozo 8/A,Conductividad,2900.0,uS/cm,Igual,Datos de prueba,1
+2022-10-12 10:00,Pozo 8/A,Sulfato,1500.0,mg/L,Igual,Datos de prueba,1
+2022-10-12 10:00,ET-0F,pH,8.0,unidad pH,Igual,Datos de prueba,1
+2022-10-12 10:00,ET-0F,Conductividad,450.0,uS/cm,Igual,Datos de prueba,1
+2022-10-12 10:00,ET-0F,Sulfato,80.0,mg/L,Igual,Datos de prueba,1
+2022-11-09 10:00,Laguna AO-3,pH,7.6,unidad pH,Igual,Datos de prueba,1
+2022-11-09 10:00,Laguna AO-3,Conductividad,2880.0,uS/cm,Igual,Datos de prueba,1
+2022-11-09 10:00,Laguna AO-3,Sulfato,1350.0,mg/L,Igual,Datos de prueba,1
+2022-11-09 10:00,Dren AO-1,pH,6.9,unidad pH,Igual,Datos de prueba,1
+2022-11-09 10:00,Dren AO-1,Conductividad,2950.0,uS/cm,Igual,Datos de prueba,1
+2022-11-09 10:00,Dren AO-1,Sulfato,1480.0,mg/L,Igual,Datos de prueba,1
+2022-11-09 10:00,Pozo 8/A,pH,7.4,unidad pH,Igual,Datos de prueba,1
+2022-11-09 10:00,Pozo 8/A,Conductividad,3000.0,uS/cm,Igual,Datos de prueba,1
+2022-11-09 10:00,Pozo 8/A,Sulfato,1600.0,mg/L,Igual,Datos de prueba,1
+2022-11-09 10:00,ET-0F,pH,7.9,unidad pH,Igual,Datos de prueba,1
+2022-11-09 10:00,ET-0F,Conductividad,500.0,uS/cm,Igual,Datos de prueba,1
+2022-11-09 10:00,ET-0F,Sulfato,95.0,mg/L,Igual,Datos de prueba,1
+2022-12-07 10:00,Laguna AO-3,pH,7.9,unidad pH,Igual,Datos de prueba,1
+2022-12-07 10:00,Laguna AO-3,Conductividad,3010.0,uS/cm,Igual,Datos de prueba,1
+2022-12-07 10:00,Laguna AO-3,Sulfato,1420.0,mg/L,Igual,Datos de prueba,1
+2022-12-07 10:00,Dren AO-1,pH,7.1,unidad pH,Igual,Datos de prueba,1
+2022-12-07 10:00,Dren AO-1,Conductividad,3050.0,uS/cm,Igual,Datos de prueba,1
+2022-12-07 10:00,Dren AO-1,Sulfato,1520.0,mg/L,Igual,Datos de prueba,1
+2022-12-07 10:00,Pozo 8/A,pH,7.6,unidad pH,Igual,Datos de prueba,1
+2022-12-07 10:00,Pozo 8/A,Conductividad,3100.0,uS/cm,Igual,Datos de prueba,1
+2022-12-07 10:00,Pozo 8/A,Sulfato,1700.0,mg/L,Igual,Datos de prueba,1
+2022-12-07 10:00,ET-0F,pH,8.1,unidad pH,Igual,Datos de prueba,1
+2022-12-07 10:00,ET-0F,Conductividad,420.0,uS/cm,Igual,Datos de prueba,1
+2022-12-07 10:00,ET-0F,Sulfato,75.0,mg/L,Igual,Datos de prueba,1

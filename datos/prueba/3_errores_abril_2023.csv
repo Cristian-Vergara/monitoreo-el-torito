@@ -1,0 +1,10 @@
+fecha,punto,parametro,valor,unidad,calificador,fuente,simulado
+2023-04-05 10:00,Laguna AO-3,pH,15,unidad pH,Igual,Datos de prueba,1
+2023-04-05 10:00,ET-0F,Sulfato,-20,mg/L,Igual,Datos de prueba,1
+2023-04-05 10:00,Pozo 8/A,Sulfato,1.5,g/L,Igual,Datos de prueba,1
+2023-04-05 10:00,Dren AO-1,Sulfato,1550,mg/L,Igual,Datos de prueba,1
+2023-04-05 10:00,Dren AO-1,Sulfato,1550,mg/L,Igual,Datos de prueba,1
+31/02/2023,ET-0F,pH,7.9,unidad pH,Igual,Datos de prueba,1
+2023-04-05 10:00,ET-0F,Conductividad,alto,uS/cm,Igual,Datos de prueba,1
+2023-04-05 10:00,Pozo 9,Sulfato,1200,mg/L,Igual,Datos de prueba,1
+2023-04-05 10:00,Laguna AO-3,Sulfato,1400,mg/L,Igual,Datos de prueba,1

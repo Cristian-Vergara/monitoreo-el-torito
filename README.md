@@ -29,10 +29,16 @@ streamlit run app.py                     # en Windows: py -m streamlit run app.p
 Se abre en el navegador en `http://localhost:8501`. La primera vez crea la base `datos/monitoreo.db`
 con los 1.869 registros reales de `datos/torito_4_puntos.csv`.
 
-Casos de prueba automáticos:
+**Migración automática.** Una base creada con una versión anterior se actualiza sola al abrir la aplicación,
+sin perder registros, alertas ni bitácora: se crean las tablas nuevas (`equipos`, `configuracion`, `cargas`)
+con `CREATE TABLE IF NOT EXISTS` y se agregan a `alertas` las columnas `rango_min`, `rango_max` y `unidad`
+con `ALTER TABLE` si faltan.
+
+Casos de prueba automáticos (incluyen los archivos de ejemplo de `datos/prueba/`, cuyos resultados esperados
+están en `datos/prueba/LEEME_resultados_esperados.txt`):
 
 ```bash
-pytest test_reglas.py -q          # 37 pruebas
+pytest test_reglas.py -q          # 81 pruebas
 ```
 
 ## 2. Variables de ingreso
@@ -42,13 +48,36 @@ pytest test_reglas.py -q          # 37 pruebas
 | Datos de calidad de agua | Pestaña **Datos de ingreso** → cargar archivos | **Uno o varios archivos a la vez** (CSV y Excel mezclados) con columnas `fecha, punto, parametro, valor, unidad` y opcionales `calificador, grupo, fuente, simulado` (descargue la plantilla). Se muestra un resumen por archivo (leídos, inválidos o el error) y una vista previa combinada; un archivo con error no impide cargar los demás |
 | Una campaña de terreno | **Datos de ingreso** → ingreso de campaña | Punto, fecha y hora una sola vez, y una tabla Parámetro / Valor (los 49 parámetros de la base, con pH, Conductividad, Sulfato y Temperatura primero). La unidad y el grupo se asignan solos; se ignoran las filas sin valor y se acepta la coma decimal; casilla "simulado" desactivada por defecto (los datos ingresados se tratan como reales) |
 | Corrección de un dato | **Datos de ingreso** → corregir un valor | Se elige el registro por su ID, en un desplegable filtrado por punto y parámetro, o seleccionando su fila en la tabla de registros. Se muestra su ficha (fecha, punto, parámetro, valor actual, unidad, calificador, fuente, simulado, válido y motivo); el nuevo valor viene precargado, se ve «actual → nuevo» y se exige un motivo (queda en la bitácora) |
-| Línea base y margen | Barra lateral | Fecha de corte de la línea base y margen de tolerancia (%) |
-| Equipos de la plataforma | Pestaña **Matriz ambiental** → variables de ingreso | N.º de notebooks, potencias (W), horas por día, días por mes, vCPU del servidor |
-| Umbrales de magnitud | **Matriz ambiental** → umbrales | Cortes para calcular M (criterio del grupo, ajustables) |
+| Línea base y margen | Barra lateral | Fecha de corte de la línea base y margen de tolerancia (%). **Configuración oficial** guardada en la base (ver 2.1) |
+| Límite de sulfato en ET-0F | **Alertas** → configuración oficial | 250 mg/L por defecto (RCA N.º 02/2020) |
+| Equipos de la plataforma | Pestaña **Matriz ambiental** → variables de ingreso | **Tabla de equipos, uno por uno** (nombre, tipo Notebook/Router/Monitor/Impresora/Otro, cantidad, potencia W, horas/día, días/mes, activo). Se agregan, quitan o modifican filas y se presiona **Guardar equipos**. **Restablecer equipos iniciales** (con confirmación, queda en la bitácora) vuelve a 3 notebooks y 1 router. Validación: cantidad entera ≥ 0, potencia y horas > 0, horas ≤ 24, días ≤ 31. Más el n.º de vCPU del servidor |
+| Umbrales de magnitud | **Matriz ambiental** → umbrales | Cortes para calcular M (criterio del grupo), guardados en la base |
+| Capacidad de la base | Pestaña **Base de datos** (solo Administrador) | Capacidad contratada (500 MB por defecto) y rangos de uso (Alerta desde 70 %, Crítico sobre 90 %) |
+
+### 2.1 Configuración oficial (tabla `configuracion`)
+
+El margen, la fecha de corte, el límite de 250 mg/L, los umbrales de magnitud y la capacidad de la base se
+guardan en la base de datos (clave, valor, descripción, modificado por, modificado el) y son **los mismos para
+todos los usuarios y sesiones**. Solo el Encargado ambiental y el Administrador pueden cambiarlos (la capacidad,
+solo el Administrador); el Operador los ve deshabilitados.
+
+- Los controles **no guardan al moverlos**: aparece un aviso «cambios sin guardar» (en la barra lateral y en la
+  sección del control) y los cálculos siguen usando la configuración guardada. **💾 Guardar configuración** guarda
+  todos los cambios juntos y deja **una** entrada en la bitácora con cada valor anterior → nuevo; **Descartar
+  cambios** vuelve a lo guardado. Si la configuración resultante no es válida, no se guarda nada.
+- **Restablecer** carga en los controles los valores por defecto oficiales (luego hay que guardar). La fecha de
+  corte oficial es **fija: 27/09/2022**, el último dato real de la carga inicial; así los datos que se carguen
+  después se evalúan contra la línea base y pueden generar alertas.
 
 Puntos aceptados: `Laguna AO-3`, `Dren AO-1`, `Pozo 8/A`, `ET-0F` (también `laguna`, `dren`, `pozo`, `estero`).
 Un punto vacío deja el registro inválido («Punto vacío») y cualquier otro nombre lo deja inválido como
 «Punto desconocido (…)», sin detener la carga.
+
+**Formato de los números en pantalla.** Todos los números se muestran con **coma decimal y punto de miles**
+(1.234,5), salvo los ID y los años; las fechas, como dd/mm/aaaa (hh:mm cuando corresponde). Esto vale para tablas,
+métricas, gráficos y el informe HTML. En el Excel de salida los números y fechas se guardan como números y fechas
+(Excel los muestra según la configuración regional del equipo). En la tabla editable de equipos los números siguen
+la configuración regional del navegador.
 
 **Números escritos como texto** (CSV con coma decimal, campaña): si el valor tiene coma, la coma es decimal y
 los puntos son de miles (`1.400,5` → 1400,5; `0,02` → 0,02). Si no tiene coma y tiene la forma `2.950` o
@@ -68,11 +97,16 @@ Unidades esperadas: pH en `unidad pH`, conductividad en `uS/cm`, sulfato en `mg/
    para revisión.
 2. **Línea base.** Mínimo, mediana y máximo por punto y parámetro con los datos reales hasta la fecha de
    corte (reproduce la Tabla 24 del informe). Los valores «Menor a» no entran al rango.
-3. **Alertas con umbral justificado.** Se evalúan las mediciones posteriores al corte:
+3. **Alertas con umbral justificado.** Se evalúan las mediciones posteriores al corte. Cada alerta guarda,
+   al emitirse, el **rango que debía cumplir el valor** (`rango_min`, `rango_max`, `unidad`) y se muestra con
+   «Valor», «Rango aceptado» (p. ej. «12,3 – 250 mg/L») y «Desvío» (cuánto se pasó, en unidades y en %). Las
+   alertas antiguas, emitidas sin rango, muestran «—». La tabla **Rangos de alerta vigentes** (pestaña Alertas)
+   muestra por punto y parámetro el rango histórico, el rango ampliado por el margen y el límite normativo.
    - 🟡 **Revisión**: valor fuera del rango histórico del punto, ampliado en el margen (%). *No es un incumplimiento.*
    - 🔴 **Posible superación normativa**: sulfato > 250 mg/L en ET-0F, único límite aplicable a los datos
      (RCA N.º 02/2020). Requiere verificar la vigencia del límite y el calificador del dato.
-   - ⚪ **Calidad del dato**: registro inválido o anómalo.
+   - ⚪ **Calidad del dato**: registro inválido o anómalo (rango válido cuando aplica: pH 0–14, concentración ≥ 0).
+   - 🟣 **Capacidad de la base**: el uso de espacio entró en el rango Alerta o Crítico (ver 3.1).
 4. **Ciclo de cada alerta**: Abierta → Revisada (responsable, confirmada o descartada) → Acción registrada →
    Cerrada (con verificación obligatoria). **K2** = horas promedio entre emisión y acción; **K3** = alertas
    cerradas con verificación / emitidas × 100.
@@ -84,8 +118,8 @@ Unidades esperadas: pH en `unidad pH`, conductividad en `uS/cm`, sulfato en `mg/
    | T1 acidez | pH mínimo medido | M1 si ≥ 6,0; M2 si 4,5–6,0; M3 si < 4,5 |
    | T2 agua subterránea | sulfato mediano del Pozo 8/A ÷ 200 mg/L (agua natural, RCA) | M1 si ≤ 1,5; M2 si ≤ 3; M3 si > 3 |
    | T3 estero y T4 peces | sulfato máximo en ET-0F ÷ 250 mg/L (límite RCA) | M1 si ≤ 80 %; M2 si ≤ 100 %; M3 si > 100 % |
-   | R3, R4 electricidad | kWh/año (Ecuación 1: Σ n·P·h / 1000) | M1 si ≤ 1.000; M2 si ≤ 10.000 |
-   | R1, R2, R10 equipos | n.º de equipos | M1 si ≤ 10; M2 si ≤ 50 |
+   | R3, R4 electricidad | kWh/año, **Ecuación 1 por equipo**: Σ cantidad · potencia_w · horas_dia · dias_mes · 12 / 1000 (equipos activos) | M1 si ≤ 1.000; M2 si ≤ 10.000 |
+   | R1, R2, R10 equipos | total de equipos activos (suma de cantidades) | M1 si ≤ 10; M2 si ≤ 50 |
    | R5–R7 nube | vCPU contratadas | M1 si ≤ 4; M2 si ≤ 16 |
 
    El resto de las filas (T5–T12 de la RCA y R8, R9, R11–R13) usa los puntajes del informe y se puede
@@ -94,26 +128,51 @@ Unidades esperadas: pH en `unidad pH`, conductividad en `uS/cm`, sulfato en `mg/
    - **Prueba de sensibilidad**: P' = 2M + E + D (baja 4–6, media 7–9, alta 10–12). Con P', las filas de
      la plataforma (todas de magnitud pequeña) dejan de ser prioridad alta.
 6. **Indicadores**: K1–K13 calculados o propuestos y K14–K19 de seguimiento del titular (fuera de la
-   plataforma), como en el informe.
+   plataforma), como en el informe. K4 es el total de la Ecuación 1 por equipo y K6 el total de equipos activos.
+   Los equipos iniciales (3 notebooks de 30 W y 1 router de 10 W, 8 h/día y 22 días/mes) dan exactamente los
+   mismos 211,2 kWh/año y 4 equipos que la versión anterior.
+
+### 3.1 Capacidad de la base de datos
+
+- **Tamaño** = `page_count × page_size` de SQLite (MB) y cantidad de registros.
+- **% de uso** = tamaño / capacidad contratada. **Estable** < 70 %, **Alerta** 70–90 %, **Crítico** > 90 %
+  (configurables por el Administrador).
+- Cada carga (archivo o campaña) queda en la tabla `cargas` (momento, usuario, origen, n.º de registros, tamaño
+  antes y después). Con eso se calcula el **crecimiento por carga** (promedio, mínimo, máximo), el **ritmo**
+  (crecimiento total / meses entre la primera y la última carga; si fueron el mismo día se toma 1 día) y la
+  **proyección**: meses hasta llegar al 70 % y al 100 %.
+- Si el uso entra en Alerta o Crítico se emite una alerta «Capacidad de la base» con el mismo ciclo que las demás.
+  Para probarla: Administrador → Base de datos → capacidad 0,25 MB → **Guardar configuración**; luego
+  **Restablecer** (500 MB) → **Guardar configuración**.
 
 ## 4. Resultados
 
-- **Dashboard**: evolución por punto de pH, conductividad y sulfato (los que generan alertas), con la línea
+- **Encabezado**: tarjetas de KPI (registros, K1, alertas vigentes, superación normativa, K2, K3, K4 y uso de
+  la base), cada una con un ícono ? que explica cómo se calcula.
+- **Dashboard**: cada punto tiene un **color fijo** (Laguna AO-3 azul, Dren AO-1 naranjo, Pozo 8/A morado, ET-0F
+  verde azulado) en todos los gráficos y en el informe HTML. Botón **Descargar dashboard (HTML)** con los KPIs, el
+  gráfico visible y las tendencias (se abre sin internet); el ícono de cámara de cada gráfico lo descarga como PNG
+  con un nombre claro (p. ej. `dashboard_Sulfato_4_puntos_20261201.png`). Evolución por punto de pH, conductividad y sulfato (los que generan alertas), con la línea
   del límite de 250 mg/L, la banda del rango histórico (al elegir un solo punto) y las mediciones con alerta
   marcadas. Debajo de «Otros parámetros (solo visualización)» se puede graficar cualquier otro parámetro con
   datos (por ejemplo, Cobre Total), con su unidad en el eje; los valores «Menor a» se muestran como ▽ en el
   valor del límite de detección. Esos parámetros no generan alertas ni tienen bandas o límites. Se actualiza
   al cargar o corregir datos.
 - **Calidad de datos**: K1 por punto, registros inválidos, anómalos y meses sin mediciones.
-- **Alertas**: tabla con colores, gestión del ciclo y bitácora.
-- **Matriz ambiental** e **Indicadores**.
+- **Alertas**: tabla con colores, Valor / Rango aceptado / Desvío, ficha de la alerta seleccionada, gestión del
+  ciclo, tabla de rangos de alerta vigentes, configuración oficial y bitácora.
+- **Matriz ambiental** (con la tabla de equipos y el aporte de cada uno) e **Indicadores**.
+- **Base de datos**: medidor del % usado (verde/amarillo/rojo), MB usados / capacidad, crecimiento por carga,
+  proyección de llenado, gráfico del tamaño en el tiempo y tabla de cargas.
 
 ## 5. Informe de salida
 
 Pestaña **Informe de salida**:
-- **Excel** con hojas: Resumen, Matriz tranque, Matriz plataforma, Indicadores, Alertas, Línea base,
-  Datos inválidos, Bitácora y Datos validados.
-- **Informe HTML** con resumen, matrices, indicadores, alertas, línea base y gráfico de sulfato. Para
+- **Excel** con hojas: Resumen, Matriz tranque, Matriz plataforma, Indicadores, Alertas (con rango aceptado y
+  desvío), Línea base, Rangos de alerta, **Equipos**, Cargas de la base, Datos inválidos, Bitácora y Datos
+  validados. Los números y las fechas se guardan como números y fechas, no como texto.
+- **Informe HTML** con resumen, matrices, equipos, indicadores, alertas (con rango aceptado y desvío), línea base,
+  rangos de alerta y gráfico de sulfato, en formato chileno. Para
   obtener un PDF: abrirlo en el navegador → Imprimir → Guardar como PDF.
 
 ## 6. Instrucciones de uso
@@ -126,9 +185,10 @@ prueba manuales (archivos de ejemplo con su resultado esperado) se entregan apar
 ## 7. Roles
 
 - **Operador**: carga archivos, ingresa campañas y corrige datos.
-- **Encargado ambiental**: revisa, registra acciones y cierra alertas. No ve los formularios de carga, campaña
-  ni corrección (en su lugar, un aviso).
-- **Administrador**: todo lo anterior. En la versión oficial no existe un botón para borrar la base: los datos,
+- **Encargado ambiental**: revisa, registra acciones y cierra alertas; cambia la configuración oficial (margen,
+  línea base, límite, umbrales) y los equipos. No ve los formularios de carga, campaña ni corrección (en su lugar,
+  un aviso).
+- **Administrador**: todo lo anterior, además de la capacidad contratada y los rangos de uso de la base. En la versión oficial no existe un botón para borrar la base: los datos,
   las alertas y la bitácora no se pueden eliminar desde la aplicación.
 
 Cada acción queda registrada en la bitácora (quién, cuándo y qué). Las escrituras en la base pasan por un
@@ -158,9 +218,11 @@ gestionadas se pierden; para conservarlas habría que usar una base externa).
 app.py              interfaz (pestañas)
 reglas.py           validación, línea base, alertas, KPI, matriz, carga de archivos y campañas
                     (sin Streamlit, probado con pytest)
-almacen.py          base SQLite: registros, alertas y bitácora (escrituras protegidas con un candado)
-informe.py          informe de salida (Excel y HTML)
-test_reglas.py      37 casos de prueba
+almacen.py          base SQLite: registros, alertas, bitácora, equipos, configuración y cargas
+                    (escrituras protegidas con un candado; migración automática de bases antiguas)
+informe.py          informe de salida (Excel y HTML) y HTML del dashboard
+test_reglas.py      81 casos de prueba
+datos/prueba/       6 archivos de prueba (simulados) y LEEME_resultados_esperados.txt
 datos/torito_4_puntos.csv   1.869 registros reales de los 4 puntos
 requirements.txt    librerías
 .streamlit/         temas claro y oscuro, y ejemplo de contraseña

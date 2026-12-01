@@ -1,0 +1,87 @@
+DATOS DE PRUEBA (FALSOS) - Prototipo de monitoreo El Torito
+Todos los archivos vienen marcados como simulados (columna simulado = 1) y con fuente "Datos de prueba".
+
+ANTES DE EMPEZAR: USE UNA BASE APARTE
+Los datos que se cargan quedan guardados en la base y la versión oficial no permite borrarlos (no hay botón
+para borrar registros, alertas ni bitácora). Por eso estas pruebas se hacen con una base aparte, sin tocar la
+base oficial datos\monitoreo.db.
+
+En Windows (PowerShell), desde la carpeta del proyecto:
+    $env:TORITO_DB="datos\prueba.db"; py -m streamlit run app.py
+
+- La primera vez se crea datos\prueba.db con los 1.869 registros reales.
+- Para volver a empezar: cierre la aplicación (Ctrl+C) y borre el archivo datos\prueba.db.
+- datos\prueba.db no se sube al repositorio (git lo ignora).
+- "py" debe tener las librerías instaladas (py -m pip install -r requirements.txt, ver README) o tener
+  activado el entorno virtual del proyecto (.venv\Scripts\Activate.ps1).
+
+LÍNEA BASE
+La línea base oficial es fija: datos hasta el 27/09/2022 (último dato real de la carga inicial). NO la cambie:
+los resultados de abajo se obtienen con esa fecha y con el margen por defecto (10 %).
+
+CÓMO CARGAR
+Rol Operador -> pestaña "Datos de ingreso" -> "Cargar archivos" -> elegir el archivo -> "Agregar a la base".
+Cárguelos uno a la vez y en orden. Cada carga queda registrada en la pestaña "Base de datos".
+Las alertas se ven en la pestaña "Alertas": la tabla muestra el Valor, el "Rango aceptado" (el rango que debía
+cumplir el valor, guardado al emitir la alerta) y el "Desvío" (cuánto se pasó, en unidades y en %). Los números
+se muestran con coma decimal y punto de miles.
+
+Estado inicial (base nueva): 1.869 registros, K1 = 99,1 %, 0 alertas.
+Matriz: T1 M1 (P6 Media), T2 M3 (P8 Alta), T3 M2 (P7 Alta), T4 M2 (P7 Alta).
+
+1_normal_oct-dic_2022.csv  (36 registros: 4 puntos x 3 parámetros x 3 meses, todos dentro de rango)
+   Esperado: 36 leídos, 0 inválidos, 0 alertas nuevas. K1 = 99,2 %. Matriz sin cambios.
+   En el Dashboard aparecen como X (simulados) entre octubre y diciembre de 2022.
+
+2_anomalo_ene-mar_2023.csv  (36 registros: el Pozo 8/A y ET-0F empeoran)
+   Esperado: 36 leídos, 0 inválidos y 13 alertas nuevas (13 vigentes en total):
+     - 2 rojas "Posible superación normativa": sulfato ET-0F 260 y 320 mg/L (feb y mar 2023)
+         Rango aceptado "≤ 250 mg/L"; Desvío "+10 mg/L (+4,0 %)" y "+70 mg/L (+28,0 %)".
+     - 11 amarillas "Revisión":
+         Pozo 8/A sulfato x3 (2.100, 2.400, 2.650 mg/L)       Rango aceptado "589,63 – 1.966,87 mg/L"
+         Pozo 8/A conductividad x3 (3.500, 3.800, 4.100 uS/cm) Rango aceptado "1.688,5 – 3.398,5 uS/cm"
+         Dren AO-1 sulfato x2 (1.950 y 2.050 mg/L)              Rango aceptado "1.270 – 1.784,8 mg/L"
+         ET-0F conductividad x2 (900 y 1.100 uS/cm)             Rango aceptado "216,8 – 855,2 uS/cm"
+         ET-0F pH x1 (5,8)                                      Rango aceptado "5,984 – 8,696 unidad pH",
+                                                               Desvío "-0,184 unidad pH (-3,1 %)"
+       (rango aceptado = rango histórico del punto hasta el 27/09/2022, ampliado en el margen de 10 %)
+   Matriz recalculada: T1 pasa a M2 (pH mínimo 5,8 < 6) -> P7 Alta; T3 y T4 pasan a M3 (320 mg/L > 250) -> P8 Alta.
+   Dashboard: sulfato del Pozo 8/A subiendo y ET-0F cruzando la línea de 250 mg/L.
+
+3_errores_abril_2023.csv  (9 registros con errores a propósito)
+   Esperado: 9 leídos, 7 inválidos y 2 válidos. Aviso en español con los motivos. K1 baja a 98,8 %.
+     - pH 15                          -> inválido "pH fuera del rango 0-14"
+     - Sulfato -20                    -> inválido "Concentración negativa"
+     - Sulfato 1,5 g/L                -> inválido "Unidad atípica (g/L; se espera mg/l)"
+     - Dren sulfato 1.550 repetido    -> la 2.ª copia inválida "Copia repetida exacta" (la 1.ª es válida)
+     - Fecha 31/02/2023               -> inválido "Fecha no reconocida"
+     - Conductividad "alto"           -> inválido "Campo obligatorio vacío o no numérico"
+     - Punto "Pozo 9"                 -> inválido "Punto desconocido (Pozo 9)"
+     - Laguna sulfato 1.400           -> válido
+   Alertas: 6 nuevas "Calidad del dato" (19 vigentes en total). El registro con fecha no reconocida no genera
+   alerta, porque sin fecha no se puede comparar con la línea base.
+     - pH 15:        Rango aceptado "0 – 14 unidad pH", Desvío "+1 unidad pH (+7,1 %)"
+     - Sulfato -20:  Rango aceptado "≥ 0 mg/L",          Desvío "-20 mg/L"
+     - Las demás (unidad atípica, copia repetida, valor no numérico, Pozo 9): Rango aceptado "—", porque el
+       problema no es un valor fuera de rango. En el filtro de puntos de la pestaña Alertas aparece "Pozo 9".
+
+4_formato_chileno_mayo_2023.csv  (separado por ";", codificación latin-1, fechas dd/mm/aaaa, coma decimal, "µS/cm")
+   Esperado: 6 leídos, 0 inválidos, 0 alertas nuevas. Fechas 10/05/2023 y 24/05/2023; "7,4" -> 7,4;
+   "1400,5" -> 1.400,5; µS/cm aceptado.
+   La conductividad de la laguna viene como "2.950" (punto de miles) y se lee como 2.950, dentro del rango
+   (si se leyera como 2,95 aparecería una alerta de Revisión en la laguna).
+
+5_excel_junio_2023.xlsx  (12 registros en Excel, dentro de rango)
+   Esperado: 12 leídos, 0 inválidos, 0 alertas nuevas.
+
+6_punto_vacio.csv  (1 registro sin punto)
+   Esperado: aviso claro en español "1 registro(s) inválido(s) — Punto vacío", SIN error técnico ni cierre de
+   la aplicación. Genera 1 alerta "Calidad del dato" (20 vigentes en total), que en el filtro de puntos de la
+   pestaña Alertas aparece como "(sin punto)".
+
+Resultado final tras los 6 archivos: 1.969 registros (100 simulados), K1 = 98,8 %, 20 alertas vigentes
+(11 Revisión, 2 Posible superación normativa, 7 Calidad del dato) y 7 cargas en la pestaña "Base de datos"
+(la carga inicial y los 6 archivos).
+
+Al final: descargue el informe Excel y HTML (pestaña "Informe de salida") y revise que aparezcan las alertas,
+con su rango aceptado y desvío, y la matriz recalculada.

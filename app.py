@@ -1,8 +1,10 @@
 """
-Prototipo de monitoreo ambiental · Tranque de relaves El Torito
+Prototipo de monitoreo ambiental · Tranque El Torito
 Ingeniería Ambiental · UTEM · Sección 411 · Grupo 1
 
 Ejecutar:  streamlit run app.py
+
+Este archivo solo dibuja la interfaz: la lógica está en reglas.py (cálculos) y almacen.py (base de datos).
 """
 from __future__ import annotations
 
@@ -26,9 +28,13 @@ COLOR_PRIORIDAD = {"Alta": "background-color:#fadbd8;color:#1F2933", "Media": "b
                    "Baja": "background-color:#ddeee6;color:#1F2933"}
 COLOR_TIPO = {"Posible superación normativa": "background-color:#fadbd8;color:#1F2933",
               "Revisión": "background-color:#fff1cc;color:#1F2933",
-              "Calidad del dato": "background-color:#e7edf3;color:#1F2933"}
+              "Calidad del dato": "background-color:#e7edf3;color:#1F2933",
+              R.TIPO_CAPACIDAD: "background-color:#f3e5f5;color:#1F2933"}
+COLOR_USO = {"Estable": "background-color:#ddeee6;color:#1F2933", "Alerta": "background-color:#fff1cc;color:#1F2933",
+             "Crítico": "background-color:#fadbd8;color:#1F2933"}
 GRIS_REFERENCIA = "#7B8DA0"   # línea y texto del corte: legible sobre fondo claro y oscuro
 SEPARADOR_OTROS = "── Otros parámetros (solo visualización) ──"
+PUNTO_BASE = "Base de datos"   # "punto" de las alertas de capacidad
 
 # ---------------------------------------------------------------------------
 # Acceso (sitio seguro): si se define APP_PASSWORD en secrets o variables de entorno,
@@ -65,26 +71,123 @@ def conexion():
 con = conexion()
 
 # ---------------------------------------------------------------------------
-# Estado inicial
+# Estado de la sesión (la configuración oficial NO vive aquí: está en la tabla "configuracion")
 # ---------------------------------------------------------------------------
-def _ultimo_dato_real():
-    r = con.execute("SELECT MAX(fecha) FROM registros WHERE simulado=0").fetchone()[0]
-    return pd.Timestamp(r).date() if r else date.today()
-
-
 ss = st.session_state
-ss.setdefault("corte", _ultimo_dato_real())
-ss.setdefault("margen", 10)
 ss.setdefault("usuario", "Grupo 1")
 ss.setdefault("rol", "Encargado ambiental")
 ss.setdefault("ajustes", {})
 ss.setdefault("upl_n", 0)      # clave dinámica del cargador de archivos
 ss.setdefault("camp_n", 0)     # clave dinámica de la tabla de campaña
-for _k, _v in R.UMBRALES.items():
-    ss.setdefault("u_" + _k, float(_v))
-for _k, _v in {"n_notebooks": 3, "w_notebook": 30.0, "w_router": 10.0, "horas_dia": 8.0,
-               "dias_mes": 22, "vcpu": 2}.items():
-    ss.setdefault("eq_" + _k, _v)
+ss.setdefault("eq_n", 0)       # clave dinámica de la tabla de equipos
+ss.setdefault("eq_vcpu", 2)
+
+
+def puede_configurar() -> bool:
+    return ss.get("rol") in ("Encargado ambiental", "Administrador")
+
+
+def es_admin() -> bool:
+    return ss.get("rol") == "Administrador"
+
+
+def fmt(x, dec=1, suf=""):
+    return R.fmt_num(x, dec, suf)
+
+
+def tabla(df, **kw):
+    """st.dataframe con formato chileno (coma decimal, punto de miles, fechas dd/mm/aaaa)."""
+    estilo = kw.pop("estilo", None)
+    dec, sin = kw.pop("decimales", None), kw.pop("sin_miles", ())
+    sty = R.formato_cl(R.vacios_como_texto(df, dec, sin), decimales=dec, sin_miles=sin)
+    if estilo:
+        sty = estilo(sty)
+    kw.setdefault("width", "stretch")
+    kw.setdefault("hide_index", True)
+    return st.dataframe(sty, **kw)
+
+
+def nombre_archivo(*partes) -> str:
+    base = "_".join(str(p) for p in partes if p)
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", R._sin_tildes(base)).strip("_")[:90]
+
+
+def grafico(fig, archivo: str, **kw):
+    """Todos los gráficos: coma decimal, fechas dd/mm/aaaa y nombre claro al descargar como PNG."""
+    INF.ajustar_figura(fig)
+    st.plotly_chart(fig, width="stretch", config=INF.config_grafico(archivo), **kw)
+
+
+# ---------------------------------------------------------------------------
+# Configuración oficial: los controles NO guardan al moverlos. Los cambios quedan pendientes en la sesión y
+# se guardan todos juntos con «💾 Guardar configuración» (una sola entrada en la bitácora).
+# ---------------------------------------------------------------------------
+CFG_WIDGET = {"corte_linea_base": "cfg_corte", "margen_pct": "cfg_margen", "limite_sulfato_et0f": "cfg_limite",
+              **{f"u_{k}": f"cfg_u_{k}" for k in R.UMBRALES},
+              "capacidad_mb": "cfg_capacidad_mb", "cap_alerta_pct": "cfg_cap_alerta_pct",
+              "cap_critico_pct": "cfg_cap_critico_pct"}
+
+
+def valor_widget(clave: str, valor):
+    """Valor guardado -> valor del control (el margen es un slider de enteros 0–50)."""
+    if clave == "margen_pct":
+        return int(min(max(round(valor), 0), 50))
+    if R.CONFIG_DEFECTO[clave][1] == "fecha":
+        return valor
+    return float(valor)
+
+
+def claves_permitidas() -> set:
+    if es_admin():
+        return set(CFG_WIDGET)
+    if puede_configurar():
+        return set(CFG_WIDGET) - set(R.CLAVES_CAPACIDAD)
+    return set()
+
+
+def cambios_locales() -> dict:
+    """{clave: (guardado, nuevo)} de los controles que este usuario cambió y aún no guarda."""
+    base = ss.get("cfg_base", {})
+    propuesta = {k: ss[w] for k, w in CFG_WIDGET.items() if k in claves_permitidas() and w in ss and k in base}
+    return R.cambios_config(base, propuesta)
+
+
+def guardar_configuracion():
+    dif = cambios_locales()
+    if not dif or not puede_configurar():
+        return
+    try:
+        n = A.guardar_config(con, {k: nuevo for k, (_, nuevo) in dif.items()}, ss["usuario"], ss["rol"])
+    except ValueError as e:
+        ss["cfg_error"] = str(e)
+    else:
+        ss["msg"] = f"Configuración guardada: {n} cambio(s) en una entrada de la bitácora."
+
+
+def descartar_configuracion():
+    for k, w in CFG_WIDGET.items():
+        if k in ss.get("cfg_base", {}):
+            ss[w] = ss["cfg_base"][k]
+
+
+def restablecer_cfg(claves):
+    """Pone en los controles los valores por defecto oficiales; quedan pendientes hasta «Guardar configuración»."""
+    for k in claves:
+        if k in claves_permitidas():
+            ss[CFG_WIDGET[k]] = valor_widget(k, R.CONFIG_DEFECTO[k][0])
+    ss["msg"] = "Valores por defecto cargados en los controles: presione «💾 Guardar configuración» para aplicarlos."
+
+
+def aviso_pendientes(claves, clave_boton: str):
+    """Aviso y botón Guardar dentro de una sección, si alguno de sus controles tiene cambios sin guardar."""
+    dif = {k: v for k, v in cambios_locales().items() if k in claves}
+    if dif:
+        st.warning("⚠️ Cambios sin guardar en esta sección: "
+                   + "; ".join(f"{R.CONFIG_DEFECTO[k][2]}: {R.texto_config(k, a)} → {R.texto_config(k, b)}"
+                               for k, (a, b) in dif.items())
+                   + ". Los cálculos siguen usando la configuración guardada.")
+        st.button("💾 Guardar configuración", type="primary", key=clave_boton, on_click=guardar_configuracion)
+
 
 def corregir_valor(id_registro: int):
     """Callback del botón Corregir: toma el nuevo valor y el motivo del estado de los widgets."""
@@ -101,15 +204,46 @@ def corregir_valor(id_registro: int):
         ss["msg"] = f"Registro {int(id_registro)} corregido."
 
 
-def restablecer_umbrales():
-    for _k, _v in R.UMBRALES.items():
-        ss["u_" + _k] = float(_v)
-
-
 def restablecer_puntajes():
     ss["ajustes"] = {}
     for _k in [k for k in list(ss.keys()) if re.fullmatch(r"[med]_[TR]\d+", str(k))]:
         del ss[_k]
+
+
+# Configuración oficial vigente (compartida por todos los usuarios y sesiones). Los cálculos usan SIEMPRE
+# la configuración guardada, no los cambios pendientes.
+cfg = A.leer_config(con)
+CORTE = cfg["corte_linea_base"]
+MARGEN = cfg["margen_pct"]
+LIMITE = cfg["limite_sulfato_et0f"]
+# Sincronización de los controles (antes de dibujarlos): un control que este usuario no cambió (o que su rol no
+# puede cambiar) muestra el valor guardado, así se ve lo que otro usuario guardó en otra sesión; uno con un cambio
+# pendiente conserva el valor del usuario hasta que lo guarde o lo descarte.
+_base_previa = ss.get("cfg_base", {})
+for _k, _w in CFG_WIDGET.items():
+    _guardado = valor_widget(_k, cfg[_k])
+    _sin_cambio_local = (_w not in ss or _k not in _base_previa
+                         or R.config_a_texto(_k, ss[_w]) == R.config_a_texto(_k, _base_previa[_k]))
+    if _sin_cambio_local or _k not in claves_permitidas():
+        ss[_w] = _guardado
+ss["cfg_base"] = {k: valor_widget(k, cfg[k]) for k in CFG_WIDGET}
+
+
+@st.dialog("Restablecer equipos iniciales")
+def confirmar_restablecer_equipos():
+    st.write("Se reemplazará la tabla de equipos por los **equipos iniciales**: 3 notebooks de 30 W y 1 router de "
+             "10 W, 8 h/día y 22 días/mes (211,2 kWh/año, 4 equipos). Los equipos actuales se perderán; el cambio "
+             "queda en la bitácora.")
+    c1, c2 = st.columns(2)
+    if c1.button("Sí, restablecer", type="primary", width="stretch"):
+        if puede_configurar():
+            cambio = A.restablecer_equipos(con, ss["usuario"], ss["rol"])
+            ss["msg"] = ("Equipos iniciales restablecidos (queda en la bitácora)." if cambio
+                         else "La tabla ya tenía los equipos iniciales: no hubo cambios.")
+            ss["eq_n"] += 1
+        st.rerun()
+    if c2.button("Cancelar", width="stretch"):
+        st.rerun()
 
 
 @st.dialog("Instrucciones de uso", width="large")
@@ -121,9 +255,13 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 
 #### 1. Antes de empezar
 - En la barra lateral escriba su **usuario** y elija su **rol**. Cada acción queda en la bitácora con ese nombre.
-- **Línea base con datos hasta**: fecha hasta la que se calcula el rango histórico de cada punto; las mediciones
-  posteriores se comparan contra ese rango.
-- **Margen de tolerancia**: amplía el rango histórico en ese porcentaje para no alertar por variaciones pequeñas.
+- **Línea base con datos hasta** (fecha oficial: {R.fmt_fecha(R.CORTE_OFICIAL, hora=False)}) y **margen de tolerancia**
+  son parte de la **configuración oficial**, guardada en la base y compartida por todos los usuarios, junto con el
+  límite de sulfato, los umbrales de la matriz y la capacidad de la base. Solo el Encargado ambiental y el
+  Administrador pueden cambiarla (la capacidad, solo el Administrador). Los controles **no guardan al moverlos**:
+  aparece un aviso de cambios sin guardar y se aplican todos juntos con **💾 Guardar configuración**, que deja
+  una entrada en la bitácora (quién, cuándo, valor anterior → nuevo). *Restablecer* carga los valores oficiales.
+- Los números se muestran con **coma decimal y punto de miles** (1.234,5) y las fechas como dd/mm/aaaa.
 
 #### 2. Ingresar datos (pestaña *Datos de ingreso*)
 - **Archivos**: uno o varios CSV o Excel a la vez, con las columnas `fecha, punto, parametro, valor, unidad`
@@ -132,23 +270,32 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
   válidos y por qué se rechaza el resto.
 - **Campaña**: elija punto, fecha y hora, y anote en la tabla los valores medidos. La unidad se asigna sola.
 - **Corregir un valor**: busque el registro, revise su ficha e indique el nuevo valor y el motivo.
+- Cada carga (archivo o campaña) queda registrada en la pestaña *Base de datos* con el tamaño antes y después.
 
 #### 3. Revisar resultados
-- **Dashboard**: evolución por punto y parámetro, con el rango histórico y el límite de 250 mg/L de sulfato en ET-0F.
+- **Dashboard**: evolución por punto y parámetro (cada punto con su color fijo), con el rango histórico y el límite
+  de sulfato en ET-0F. Botón para descargar el dashboard en HTML.
 - **Calidad de datos (K1)**: registros válidos, inválidos y anómalos, y meses sin mediciones.
 - **Alertas**: 🟡 *Revisión* (fuera del rango histórico; **no es incumplimiento**) · 🔴 *Posible superación
-  normativa* (sulfato > 250 mg/L en ET-0F, RCA N.º 02/2020) · ⚪ *Calidad del dato*. Cada alerta sigue el ciclo
+  normativa* (sulfato > {R.fmt_num(LIMITE)} mg/L en ET-0F, RCA N.º 02/2020) · ⚪ *Calidad del dato* · 🟣 *Capacidad
+  de la base*. Cada alerta muestra el **rango aceptado** y el **desvío**, y sigue el ciclo
   Abierta → Revisada → Acción registrada → Cerrada (con verificación).
-- **Matriz ambiental**: P = M + E + D. La magnitud M de T1–T4 y de la plataforma se calcula con los datos; incluye
-  criterio de significancia y prueba de sensibilidad (P' = 2M + E + D).
-- **Indicadores** (K1–K19) e **Informe de salida** (Excel y HTML imprimible a PDF).
+- **Matriz ambiental**: P = M + E + D. La magnitud M de T1–T4 y de la plataforma se calcula con los datos; los
+  **equipos de la plataforma** se registran uno por uno en una tabla editable (Ecuación 1 por equipo:
+  kWh/año = cantidad · potencia · horas/día · días/mes · 12 / 1000) y se guardan con *Guardar equipos*;
+  *Restablecer equipos iniciales* (con confirmación) vuelve a 3 notebooks y 1 router.
+- **Indicadores** (K1–K19) y la tabla **Rangos de alerta vigentes** (pestaña Alertas).
+- **Base de datos**: % de uso de la capacidad contratada (🟢 Estable < 70 %, 🟡 Alerta 70–90 %, 🔴 Crítico > 90 %),
+  crecimiento por carga, proyección de llenado y registro de cada carga. Si el uso entra en Alerta o Crítico se
+  emite una alerta «Capacidad de la base».
+- **Informe de salida** (Excel y HTML imprimible a PDF) y botón **Descargar dashboard (HTML)** en el Dashboard.
 
 #### 4. Roles
 | Rol | Puede |
 |---|---|
-| Operador | Cargar archivos, ingresar campañas y corregir datos |
-| Encargado ambiental | Revisar, registrar acciones y cerrar alertas |
-| Administrador | Todo lo anterior |
+| Operador | Cargar archivos, ingresar campañas y corregir datos. Ve la configuración, sin cambiarla |
+| Encargado ambiental | Revisar, registrar acciones y cerrar alertas; cambiar y guardar margen, línea base, límite, umbrales y equipos |
+| Administrador | Todo lo anterior y la capacidad y los rangos de uso de la base de datos |
 
 **Modo oscuro**: menú ⋮ (arriba a la derecha) → *Settings* → *Light*, *Dark* o *System*.
 """)
@@ -167,44 +314,75 @@ with st.sidebar:
     st.text_input("Usuario", key="usuario")
     st.selectbox("Rol", ["Operador", "Encargado ambiental", "Administrador"], key="rol")
     st.divider()
-    st.markdown("**Parámetros de las alertas**")
-    st.date_input("Línea base con datos hasta", key="corte",
-                  help="Se calcula el rango histórico con los datos reales hasta esta fecha y se evalúan las mediciones posteriores.")
-    st.slider("Margen de tolerancia sobre el rango (%)", 0, 50, key="margen",
+    st.markdown("**Parámetros de las alertas** (configuración oficial)")
+    st.date_input("Línea base con datos hasta", key="cfg_corte", format="DD/MM/YYYY",
+                  disabled=not puede_configurar(),
+                  help="Se calcula el rango histórico con los datos reales hasta esta fecha y se evalúan las "
+                       f"mediciones posteriores. Fecha oficial: {R.fmt_fecha(R.CORTE_OFICIAL, hora=False)}.")
+    st.slider("Margen de tolerancia sobre el rango (%)", 0, 50, key="cfg_margen",
+              disabled=not puede_configurar(),
               help="Amplía el rango histórico en este porcentaje de su ancho para evitar alertas por variaciones pequeñas.")
+    if puede_configurar():
+        st.button("Restablecer línea base y margen", width="stretch", on_click=restablecer_cfg,
+                  args=(["corte_linea_base", "margen_pct"],),
+                  help=f"Carga los valores oficiales ({R.fmt_fecha(R.CORTE_OFICIAL, hora=False)} y 10 %); "
+                       "luego hay que guardar.")
+        pendientes = cambios_locales()
+        if pendientes:
+            st.warning(f"⚠️ {len(pendientes)} cambio(s) de configuración sin guardar:\n\n"
+                       + "\n".join(f"- {R.CONFIG_DEFECTO[k][2]}: {R.texto_config(k, a)} → {R.texto_config(k, b)}"
+                                    for k, (a, b) in pendientes.items()))
+        st.button("💾 Guardar configuración", type="primary", width="stretch", disabled=not pendientes,
+                  on_click=guardar_configuracion, key="cfg_guardar_lateral",
+                  help="Guarda juntos todos los cambios de configuración (barra lateral, alertas, umbrales y "
+                       "capacidad) y deja una sola entrada en la bitácora.")
+        st.button("Descartar cambios", width="stretch", disabled=not pendientes, on_click=descartar_configuracion)
+    else:
+        st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar la configuración oficial.")
+    if ss.get("cfg_error"):
+        st.error("No se guardó la configuración: " + ss.pop("cfg_error"))
     st.divider()
     st.caption("Datos históricos reales (mar 2021 – sep 2022). No es un diagnóstico actual del tranque. "
                "Una alerta indica revisión, no incumplimiento.")
+
 
 # ---------------------------------------------------------------------------
 # Cálculos comunes
 # ---------------------------------------------------------------------------
 registros = A.leer_registros(con)
 dv = R.validar(registros)
-alertas_calc = R.generar_alertas(dv, ss["corte"], ss["margen"])
+
+# Capacidad de la base (cambio 2)
+MB_USADOS = A.tamano_mb(con)
+CAPACIDAD = cfg["capacidad_mb"]
+USO_PCT = R.uso_pct(MB_USADOS, CAPACIDAD)
+NIVEL_USO, _, _ = R.rango_uso(USO_PCT, cfg["cap_alerta_pct"], cfg["cap_critico_pct"])
+
+alertas_calc = pd.concat([R.generar_alertas(dv, CORTE, MARGEN, LIMITE),
+                          R.alerta_capacidad(MB_USADOS, CAPACIDAD, cfg["cap_alerta_pct"], cfg["cap_critico_pct"])],
+                         ignore_index=True)
 A.sincronizar_alertas(con, alertas_calc)
 todas = A.leer_alertas(con)
 vigentes = todas[todas["id"].isin(alertas_calc["id"])].copy()
 k2, k3 = R.k2_k3(vigentes)
-base = R.linea_base(dv, ss["corte"])
-AVISO_BASE_VACIA = (f"No hay datos reales hasta el {pd.Timestamp(ss['corte']):%d/%m/%Y}: la línea base está vacía y "
+base = R.linea_base(dv, CORTE)
+rangos = R.rangos_vigentes(base, MARGEN, LIMITE)
+AVISO_BASE_VACIA = (f"No hay datos reales hasta el {pd.Timestamp(CORTE):%d/%m/%Y}: la línea base está vacía y "
                     "no se pueden emitir alertas de Revisión. Elija una fecha de corte posterior (los datos reales "
                     "comienzan en marzo de 2021).")
 if base.empty:
     st.sidebar.warning(AVISO_BASE_VACIA)
 
-eq = {k[3:]: ss[k] for k in list(ss.keys()) if str(k).startswith("eq_")}
-umbrales = {k: ss["u_" + k] for k in R.UMBRALES}
-kwh = R.energia_kwh_anual(eq["n_notebooks"], eq["w_notebook"], eq["w_router"], eq["horas_dia"], eq["dias_mes"])
+# Equipos de la plataforma (cambio 1)
+equipos = A.leer_equipos(con)
+equipos_kwh = R.energia_por_equipo(equipos)
+kwh = R.kwh_anual_equipos(equipos)
+n_equipos = R.n_equipos_activos(equipos)
+
+umbrales = R.umbrales_de_config(cfg)
 variables = R.variables_desde_datos(dv)
-variables.update(kwh_anual=kwh, n_equipos=eq["n_notebooks"] + 1, vcpu=eq["vcpu"])
-mt, mp = R.calcular_matriz(variables, umbrales, ss["ajustes"])
-
-
-def fmt(x, dec=1, suf=""):
-    if x is None or pd.isna(x):
-        return "—"
-    return f"{x:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".") + suf
+variables.update(kwh_anual=kwh, n_equipos=n_equipos, vcpu=ss["eq_vcpu"])
+mt, mp = R.calcular_matriz(variables, umbrales, ss["ajustes"], LIMITE)
 
 
 ORDEN_MATRIZ = ["ID", "Impacto", "M", "E", "D", "P = M+E+D", "Prioridad", "Significativo", "P' = 2M+E+D",
@@ -213,54 +391,88 @@ ORDEN_MATRIZ = ["ID", "Impacto", "M", "E", "D", "P = M+E+D", "Prioridad", "Signi
 
 def estilo_matriz(df):
     df = df[[c for c in ORDEN_MATRIZ if c in df.columns]]
-    return df.style.map(lambda v: COLOR_PRIORIDAD.get(v, ""), subset=["Prioridad", "Prioridad P'"])
+    return R.formato_cl(df).map(lambda v: COLOR_PRIORIDAD.get(v, ""), subset=["Prioridad", "Prioridad P'"])
+
+
+def tabla_equipos_salida() -> pd.DataFrame:
+    """Equipos con su aporte (Ecuación 1) y una fila de total."""
+    e = equipos_kwh.rename(columns={"id": "ID", "nombre": "Equipo", "tipo": "Tipo", "cantidad": "Cantidad",
+                                    "potencia_w": "Potencia (W)", "horas_dia": "Horas/día", "dias_mes": "Días/mes",
+                                    "activo": "Activo", "kwh_anual": "kWh/año", "aporte_pct": "Aporte (%)"})
+    e["Activo"] = e["Activo"].map({True: "Sí", False: "No"})
+    total = pd.DataFrame([{"ID": float("nan"), "Equipo": "TOTAL equipos activos", "Tipo": "", "Activo": "",
+                           "Cantidad": n_equipos, "kWh/año": kwh, "Aporte (%)": 100.0 if kwh > 0 else 0.0}])
+    t = pd.concat([e, total], ignore_index=True)
+    for c in ("Potencia (W)", "Horas/día", "Días/mes", "Cantidad", "kWh/año", "Aporte (%)"):
+        t[c] = pd.to_numeric(t[c], errors="coerce")
+    return t
 
 
 def tabla_kpi():
     fuera = vigentes[vigentes["tipo"] == "Revisión"].groupby("parametro").size()
+    n_sup = int((vigentes["tipo"] == "Posible superación normativa").sum())
     filas = [
-        ("K1", "A", "Porcentaje de datos válidos", fmt(R.k1(dv), 1, " %"), "≥ 99 %", "Calculado"),
-        ("K2", "A", "Tiempo de respuesta a alertas (h, emisión → acción)", fmt(k2, 2, " h"), "Revisión ≤ 24 h; acción ≤ 5 días hábiles", "Calculado con las alertas registradas"),
-        ("K3", "A", "Alertas cerradas con verificación / emitidas", fmt(k3, 1, " %"), "100 % en ≤ 15 días hábiles", "Calculado con las alertas registradas"),
-        ("K4", "B", "Consumo eléctrico local (Ecuación 1)", fmt(kwh, 0, " kWh/año"), "Medición del primer mes", "Estimado con las variables de ingreso"),
-        ("K5", "B", "Energía y agua atribuibles en la nube", "Dato del proveedor", "Sin referencia", "Propuesto (dato faltante ≠ cero)"),
-        ("K6", "B", "Equipos adquiridos", f"{eq['n_notebooks']} notebooks + 1 router", "3 notebooks y 1 router", "Variable de ingreso"),
-        ("K7", "B", "Equipos reutilizados o entregados a gestor / retirados", "Al cierre", "100 %", "Propuesto"),
-        ("K8", "B", "Baterías entregadas a gestor / retiradas", "Al cierre", "100 %", "Propuesto"),
-        ("K9", "C", "pH fuera del rango histórico (alertas vigentes)", str(int(fuera.get("pH", 0))), "Rango histórico del punto", "Calculado"),
-        ("K10", "C", "Conductividad fuera del rango histórico (alertas vigentes)", str(int(fuera.get("Conductividad", 0))), "Rango histórico del punto", "Calculado"),
-        ("K11", "C", "Sulfato fuera de rango o sobre 250 mg/L en ET-0F (alertas vigentes)",
-         str(int(fuera.get("Sulfato", 0)) + int((vigentes["tipo"] == "Posible superación normativa").sum())),
-         "Rango histórico; ET-0F 250 mg/L", "Calculado"),
-        ("K12", "C", "Muestras de relave no generadoras de ácido (NAG 2018)", "6 de 6 (100 %)", "Se informa por método", "Dato del informe (Anexo 24 Adenda)"),
-        ("K13", "B", "Residuos de embalaje y papel", "Pesaje", "Papel mínimo", "Propuesto"),
-        ("K14–K19", "D", "Seguimiento del titular (aves, superficie, flora, fauna, peces, gestión de riesgo)", "Fuera de la plataforma", "Ver informe, Tabla 25", "Propuesto"),
+        ("K1", "A", "Porcentaje de datos válidos", fmt(R.k1(dv), 1, " %"), "≥ 99 %", "Calculado", R.k1(dv)),
+        ("K2", "A", "Tiempo de respuesta a alertas (h, emisión → acción)", fmt(k2, 2, " h"), "Revisión ≤ 24 h; acción ≤ 5 días hábiles", "Calculado con las alertas registradas", k2),
+        ("K3", "A", "Alertas cerradas con verificación / emitidas", fmt(k3, 1, " %"), "100 % en ≤ 15 días hábiles", "Calculado con las alertas registradas", k3),
+        ("K4", "B", "Consumo eléctrico local (Ecuación 1 por equipo, equipos activos)", fmt(kwh, 1, " kWh/año"), "Medición del primer mes", f"Estimado con {len(equipos)} equipo(s) registrados en la tabla de equipos", kwh),
+        ("K5", "B", "Energía y agua atribuibles en la nube", "Dato del proveedor", "Sin referencia", "Propuesto (dato faltante ≠ cero)", None),
+        ("K6", "B", "Equipos adquiridos (activos)", f"{n_equipos} equipos: {R.resumen_equipos(equipos)}", "3 notebooks y 1 router", "Tabla de equipos (variable de ingreso)", n_equipos),
+        ("K7", "B", "Equipos reutilizados o entregados a gestor / retirados", "Al cierre", "100 %", "Propuesto", None),
+        ("K8", "B", "Baterías entregadas a gestor / retiradas", "Al cierre", "100 %", "Propuesto", None),
+        ("K9", "C", "pH fuera del rango histórico (alertas vigentes)", str(int(fuera.get("pH", 0))), "Rango histórico del punto", "Calculado", int(fuera.get("pH", 0))),
+        ("K10", "C", "Conductividad fuera del rango histórico (alertas vigentes)", str(int(fuera.get("Conductividad", 0))), "Rango histórico del punto", "Calculado", int(fuera.get("Conductividad", 0))),
+        ("K11", "C", f"Sulfato fuera de rango o sobre {R.fmt_num(LIMITE)} mg/L en ET-0F (alertas vigentes)",
+         str(int(fuera.get("Sulfato", 0)) + n_sup), f"Rango histórico; ET-0F {R.fmt_num(LIMITE)} mg/L", "Calculado",
+         int(fuera.get("Sulfato", 0)) + n_sup),
+        ("K12", "C", "Muestras de relave no generadoras de ácido (NAG 2018)", "6 de 6 (100 %)", "Se informa por método", "Dato del informe (Anexo 24 Adenda)", 100.0),
+        ("K13", "B", "Residuos de embalaje y papel", "Pesaje", "Papel mínimo", "Propuesto", None),
+        ("K14–K19", "D", "Seguimiento del titular (aves, superficie, flora, fauna, peces, gestión de riesgo)", "Fuera de la plataforma", "Ver informe, Tabla 25", "Propuesto", None),
     ]
-    return pd.DataFrame(filas, columns=["KPI", "Grupo", "Indicador", "Valor actual", "Referencia", "Estado"])
+    return pd.DataFrame(filas, columns=["KPI", "Grupo", "Indicador", "Valor actual", "Referencia", "Estado",
+                                        "Valor (número)"])
 
 
 # ---------------------------------------------------------------------------
-# Encabezado
+# Encabezado con tarjetas de KPI
 # ---------------------------------------------------------------------------
 st.title("Monitoreo ambiental · Tranque El Torito")
-st.caption(f"Usuario: {ss['usuario']} · Rol: {ss['rol']} · Línea base hasta {pd.Timestamp(ss['corte']):%d/%m/%Y} "
-           f"· Margen {ss['margen']} %")
+st.caption(f"Usuario: {ss['usuario']} · Rol: {ss['rol']} · Línea base hasta {pd.Timestamp(CORTE):%d/%m/%Y} "
+           f"· Margen {R.fmt_num(MARGEN)} % · Límite ET-0F {R.fmt_num(LIMITE)} mg/L")
 if ss.get("msg"):
     # st.toast no ocupa lugar antes de las pestañas: así no se recrean ni saltan a la primera
     st.toast(ss.pop("msg"))
 
-c1, c2, c3, c4, c5, c6 = st.columns(6)
-c1.metric("Registros", f"{len(dv):,}".replace(",", "."), f"{int(registros['simulado'].sum())} simulados",
-          delta_color="off")
-c2.metric("K1 datos válidos", fmt(R.k1(dv), 1, " %"))
-c3.metric("Alertas vigentes", len(vigentes), f"{int((vigentes['estado'] != 'Cerrada').sum())} sin cerrar",
-          delta_color="off")
-c4.metric("Superación normativa", int((vigentes["tipo"] == "Posible superación normativa").sum()))
-c5.metric("K2 respuesta", fmt(k2, 2, " h"))
-c6.metric("K3 cerradas", fmt(k3, 1, " %"))
+n_sin_cerrar = int((vigentes["estado"] != "Cerrada").sum())
+n_superacion = int((vigentes["tipo"] == "Posible superación normativa").sum())
+KPIS = [
+    ("Registros", fmt(len(dv), 0), f"{int(registros['simulado'].sum())} simulados",
+     "Total de registros de calidad de agua en la base (válidos e inválidos). Debajo, cuántos son simulados."),
+    ("K1 · datos válidos", fmt(R.k1(dv), 1, " %"), "Meta ≥ 99 %",
+     "K1 = registros válidos / registros cargados × 100. Inválido: campo vacío, copia repetida, unidad atípica, "
+     "pH fuera de 0–14 o concentración negativa."),
+    ("Alertas vigentes", fmt(len(vigentes), 0), f"{n_sin_cerrar} sin cerrar",
+     "Alertas emitidas con la línea base, el margen y la capacidad actuales. Debajo, las que aún no se cierran."),
+    ("Superación normativa", fmt(n_superacion, 0), f"Sulfato > {R.fmt_num(LIMITE)} mg/L en ET-0F",
+     "Posibles superaciones del límite de sulfato en ET-0F (RCA N.º 02/2020). Requieren verificar la vigencia "
+     "del límite y el calificador del dato."),
+    ("K2 · respuesta", fmt(k2, 2, " h"), "Emisión → acción",
+     "K2 = horas promedio entre la emisión de una alerta y el registro de su acción."),
+    ("K3 · cerradas", fmt(k3, 1, " %"), "Con verificación",
+     "K3 = alertas cerradas con verificación / alertas emitidas × 100."),
+    ("K4 · consumo local (kWh/año)", fmt(kwh, 1), f"{n_equipos} equipos activos",
+     "Ecuación 1 por equipo: Σ cantidad · potencia (W) · horas/día · días/mes · 12 / 1000, solo equipos activos."),
+    ("Uso de la base", fmt(USO_PCT, 1, " %"), f"{NIVEL_USO} · {fmt(MB_USADOS, 2)} de {fmt(CAPACIDAD, 0)} MB",
+     f"Tamaño de la base (page_count × page_size) / capacidad contratada. Estable < {R.fmt_num(cfg['cap_alerta_pct'])} %, "
+     f"Alerta {R.fmt_num(cfg['cap_alerta_pct'])}–{R.fmt_num(cfg['cap_critico_pct'])} %, "
+     f"Crítico > {R.fmt_num(cfg['cap_critico_pct'])} %."),
+]
+for fila_kpi in (KPIS[:4], KPIS[4:]):
+    for col, (etq, val, sub, ayuda) in zip(st.columns(4), fila_kpi):
+        col.metric(etq, val, sub, delta_color="off", delta_arrow="off", help=ayuda, border=True)
 
 tabs = st.tabs(["📥 Datos de ingreso", "📈 Dashboard", "🧪 Calidad de datos", "🚨 Alertas",
-                "🧮 Matriz ambiental", "📊 Indicadores", "📄 Informe de salida"])
+                "🧮 Matriz ambiental", "📊 Indicadores", "💾 Base de datos", "📄 Informe de salida"])
 
 # ---------------------------------------------------------------------------
 # 1. Datos de ingreso
@@ -273,7 +485,7 @@ with tabs[0]:
                 "(elija ese rol en la barra lateral).")
     else:
         col_a, col_b = st.columns([1, 1], gap="large")
-        # ---------------- 2. Carga de uno o varios archivos ----------------
+        # ---------------- Carga de uno o varios archivos ----------------
         with col_a:
             st.markdown("**Cargar archivos (CSV o Excel, uno o varios a la vez)**")
             plantilla = pd.DataFrame([
@@ -287,30 +499,31 @@ with tabs[0]:
             archivos = st.file_uploader("Archivos", type=["csv", "xlsx"], accept_multiple_files=True,
                                         key=f"upl_{ss['upl_n']}")
             if archivos:
-                resumen, nuevos, chequeo = R.preparar_carga([(a.name, a.getvalue()) for a in archivos],
-                                                            registros)
-                st.dataframe(resumen, width="stretch", hide_index=True)
-                for _, f in resumen[resumen["error"] != ""].iterrows():
+                resumen_carga, nuevos, chequeo = R.preparar_carga([(a.name, a.getvalue()) for a in archivos],
+                                                                  registros)
+                tabla(resumen_carga)
+                for _, f in resumen_carga[resumen_carga["error"] != ""].iterrows():
                     st.error(f"{f['archivo']}: {f['error']}")
-                for _, f in resumen[(resumen["error"] == "") & (resumen["inválidos"] > 0)].iterrows():
+                for _, f in resumen_carga[(resumen_carga["error"] == "") & (resumen_carga["inválidos"] > 0)].iterrows():
                     st.warning(f"{f['archivo']}: {f['inválidos']} registro(s) inválido(s) — {f['observaciones']}. "
                                "Se guardan marcados como inválidos y no entran a los cálculos.")
                 if nuevos:
                     n_nuevos = sum(len(d) for d in nuevos.values())
-                    st.write(f"{len(nuevos)} archivo(s) válido(s) · {n_nuevos} registros leídos · "
-                             f"{int((~chequeo['valido']).sum())} inválidos")
-                    st.dataframe(chequeo[["archivo", "fecha", "punto", "parametro", "valor", "unidad", "valido",
-                                          "motivo"]], width="stretch", height=240, hide_index=True)
+                    st.write(f"{len(nuevos)} archivo(s) válido(s) · {fmt(n_nuevos, 0)} registros leídos · "
+                             f"{fmt(int((~chequeo['valido']).sum()), 0)} inválidos")
+                    tabla(chequeo[["archivo", "fecha", "punto", "parametro", "valor", "unidad", "valido", "motivo"]],
+                          height=240)
                     if st.button("Agregar a la base", type="primary"):
                         for nombre, df in nuevos.items():
-                            A.insertar_registros(con, df)
+                            A.insertar_con_carga(con, df, ss["usuario"], f"Archivo: {nombre}")
                             A.registrar(con, ss["usuario"], ss["rol"], "Carga de archivo",
                                         f"{nombre}: {len(df)} registros")
-                        ss["msg"] = f"Se agregaron {n_nuevos} registros desde {len(nuevos)} archivo(s)."
+                        ss["msg"] = (f"Se agregaron {fmt(n_nuevos, 0)} registros desde {len(nuevos)} archivo(s). "
+                                     "La carga quedó registrada en la pestaña Base de datos.")
                         ss["upl_n"] += 1   # clave nueva: el cargador queda vacío y no se puede agregar dos veces
                         st.rerun()
 
-        # ---------------- 3. Ingreso de campaña ----------------
+        # ---------------- Ingreso de campaña ----------------
         with col_b:
             st.markdown("**Ingreso de campaña** (varios parámetros medidos en un mismo punto y momento)")
             catalogo = R.catalogo_parametros(registros)
@@ -318,10 +531,10 @@ with tabs[0]:
             punto_c = c1.selectbox("Punto", R.PUNTOS, key="camp_punto")
             sim_c = c2.checkbox("Marcar como dato simulado", value=False, key="camp_sim")
             c3, c4 = st.columns(2)
-            fecha_c = c3.date_input("Fecha", value=date.today(), key="camp_fecha")
+            fecha_c = c3.date_input("Fecha", value=date.today(), key="camp_fecha", format="DD/MM/YYYY")
             hora_c = c4.time_input("Hora", value=time(10, 0), step=300, key="camp_hora")
             inicial = pd.DataFrame({"Parámetro": ["pH", "Conductividad", "Temperatura"], "Valor": ["", "", ""]})
-            tabla = st.data_editor(
+            tabla_c = st.data_editor(
                 inicial, key=f"camp_tabla_{ss['camp_n']}", num_rows="dynamic", hide_index=True, width="stretch",
                 column_config={
                     "Parámetro": st.column_config.SelectboxColumn("Parámetro", options=list(catalogo["etiqueta"]),
@@ -329,8 +542,8 @@ with tabs[0]:
                     "Valor": st.column_config.TextColumn("Valor", help="Se acepta coma decimal (7,5)."),
                 })
             momento = datetime.combine(fecha_c, hora_c)
-            nuevos_c = R.registros_campana(punto_c, momento, tabla, sim_c, catalogo)
-            elegidos = [p for p in tabla["Parámetro"].dropna().unique() if p in set(catalogo["etiqueta"])]
+            nuevos_c = R.registros_campana(punto_c, momento, tabla_c, sim_c, catalogo)
+            elegidos = [p for p in tabla_c["Parámetro"].dropna().unique() if p in set(catalogo["etiqueta"])]
             unidades = catalogo.set_index("etiqueta")["unidad"]
             if elegidos:
                 st.caption("Unidad que se asigna: " + " · ".join(f"{p} → {unidades[p] or 'sin unidad'}"
@@ -341,7 +554,7 @@ with tabs[0]:
                          help="Se ignoran las filas sin valor."):
                 chequeo_c = R.validar(pd.concat([registros[R.COLUMNAS], nuevos_c], ignore_index=True)).tail(len(nuevos_c))
                 invalidos_c = int((~chequeo_c["valido"]).sum())
-                A.insertar_registros(con, nuevos_c)
+                A.insertar_con_carga(con, nuevos_c, ss["usuario"], f"Campaña: {punto_c}, {momento:%d/%m/%Y %H:%M}")
                 A.registrar(con, ss["usuario"], ss["rol"], "Ingreso de campaña",
                             f"Campaña: {punto_c}, {momento:%d/%m/%Y %H:%M}, {len(nuevos_c)} parámetros "
                             f"({'simulado' if sim_c else 'real'})")
@@ -366,8 +579,7 @@ with tabs[0]:
                    "simulado", "valido", "motivo"]].reset_index(drop=True)
     if puede_cargar:
         st.caption("Seleccione una fila (casilla a la izquierda) para cargarla en «Corregir un valor».")
-        evento = st.dataframe(vista, width="stretch", height=300, hide_index=True, on_select="rerun",
-                              selection_mode="single-row", key="tabla_registros")
+        evento = tabla(vista, height=300, on_select="rerun", selection_mode="single-row", key="tabla_registros")
         filas_sel = list(evento.selection.rows) if evento is not None else []
         id_tabla = int(vista.iloc[filas_sel[0]]["id"]) if filas_sel else None
         if id_tabla is not None and id_tabla != ss.get("_id_tabla_previo"):
@@ -375,9 +587,9 @@ with tabs[0]:
             ss["corr_id"] = id_tabla
         ss["_id_tabla_previo"] = id_tabla
     else:
-        st.dataframe(vista, width="stretch", height=300, hide_index=True)
+        tabla(vista, height=300)
 
-    # ---------------- 6. Corregir un valor ----------------
+    # ---------------- Corregir un valor ----------------
     st.markdown("**Corregir un valor** (queda registrado en la bitácora)")
     if not puede_cargar:
         st.info("La corrección de datos corresponde al Operador o al Administrador.")
@@ -395,8 +607,8 @@ with tabs[0]:
                 p_par = b2.selectbox("Parámetro", params, key="corr_param")
                 cand = dv[(dv["punto"] == p_pt) & (dv["parametro"] == p_par)].sort_values("fecha", ascending=False)
                 ids_por_etiqueta = {
-                    (f"ID {int(r.id)} · {pd.Timestamp(r.fecha):%Y-%m-%d %H:%M} · {r.punto} · {r.parametro} · "
-                     f"{fmt(r.valor, 4).rstrip('0').rstrip(',')} {r.unidad}"): int(r.id)
+                    (f"ID {int(r.id)} · {R.fmt_fecha(r.fecha)} · {r.punto} · {r.parametro} · "
+                     f"{R.fmt_num(r.valor)} {r.unidad}"): int(r.id)
                     for r in cand.itertuples()}
                 etiqueta_sel = st.selectbox("Registro", list(ids_por_etiqueta), key="corr_lista")
                 id_sel = ids_por_etiqueta.get(etiqueta_sel, 0)
@@ -411,9 +623,9 @@ with tabs[0]:
                 actual = None if pd.isna(r["valor"]) else float(r["valor"])
                 ficha = {
                     "ID": str(int(r["id"])),
-                    "Fecha": "—" if pd.isna(r["fecha"]) else f"{pd.Timestamp(r['fecha']):%d/%m/%Y %H:%M}",
+                    "Fecha": R.fmt_fecha(r["fecha"]),
                     "Punto": r["punto"], "Parámetro": r["parametro"],
-                    "Valor actual": "— (vacío o no numérico)" if actual is None else f"{actual:g}",
+                    "Valor actual": "— (vacío o no numérico)" if actual is None else R.fmt_num(actual),
                     "Unidad": r["unidad"] or "—", "Calificador": r["calificador"], "Fuente": r["fuente"],
                     "Simulado": "Sí" if int(r["simulado"]) else "No",
                     "Válido": "Sí" if r["valido"] else "No",
@@ -428,7 +640,7 @@ with tabs[0]:
             motivo = st.text_input("Motivo de la corrección", key="corr_motivo",
                                    help="Obligatorio. Presione Enter después de escribirlo.")
             if not fila.empty:
-                st.markdown(f"**{'—' if actual is None else f'{actual:g}'} → {nv:g}**")
+                st.markdown(f"**{'—' if actual is None else R.fmt_num(actual)} → {R.fmt_num(nv)}**")
             iguales = actual is not None and nv is not None and float(nv) == actual
             if iguales:
                 st.caption("El nuevo valor es igual al actual.")
@@ -450,6 +662,9 @@ with tabs[1]:
     serie = R.serie_clave(dv)
     serie = serie[(serie["clave"] == param_sel) & (serie["punto"].isin(puntos_sel))].copy()
     serie["origen"] = serie["simulado"].map({0: "Real", 1: "Simulado"})
+    archivo_png = nombre_archivo("dashboard", param_sel, "_".join(puntos_sel) if len(puntos_sel) < 4 else "4_puntos",
+                                 datetime.now().strftime("%Y%m%d"))
+    figuras_dash = []   # (título, figura, archivo) para el HTML descargable
     if param_sel == SEPARADOR_OTROS:
         st.info("Elija uno de los parámetros que aparecen debajo de este título en la lista.")
     elif param_sel not in R.CLAVES:
@@ -459,7 +674,6 @@ with tabs[1]:
             st.warning(f"No hay datos válidos de {param_sel} en los puntos elegidos.")
         else:
             unidad = R.unidad_predominante(dv, param_sel)
-            colores = dict(zip(R.PUNTOS, px.colors.qualitative.Plotly))
             fig = go.Figure()
             for p in [x for x in R.PUNTOS if x in puntos_sel]:
                 g = s_otro[s_otro["punto"] == p]
@@ -467,15 +681,15 @@ with tabs[1]:
                 if len(q):
                     fig.add_trace(go.Scatter(
                         x=q["fecha"], y=q["valor"], mode="lines+markers", name=p, legendgroup=p,
-                        line=dict(color=colores[p]),
-                        marker=dict(color=colores[p], size=7,
+                        line=dict(color=R.COLOR_PUNTO[p]),
+                        marker=dict(color=R.COLOR_PUNTO[p], size=7,
                                     symbol=["x" if v else "circle" for v in q["simulado"]]),
                         hovertemplate=f"{p}<br>%{{x|%d/%m/%Y}}<br>%{{y}} {unidad}<extra></extra>"))
                 if len(b):
                     fig.add_trace(go.Scatter(
                         x=b["fecha"], y=b["valor"], mode="markers", name=f"{p} · bajo límite", legendgroup=p,
                         showlegend=not len(q),
-                        marker=dict(symbol="triangle-down-open", size=11, color=colores[p], line=dict(width=2)),
+                        marker=dict(symbol="triangle-down-open", size=11, color=R.COLOR_PUNTO[p], line=dict(width=2)),
                         hovertemplate=(f"{p}<br>%{{x|%d/%m/%Y}}<br>&lt; %{{y}} {unidad} "
                                        "(bajo límite de detección)<extra></extra>")))
             if s_otro["bajo_limite"].any():
@@ -487,7 +701,8 @@ with tabs[1]:
                               xaxis_title="Fecha", yaxis_title=f"{param_sel} ({unidad})" if unidad else param_sel)
             if log:
                 fig.update_yaxes(type="log")
-            st.plotly_chart(fig, width="stretch")
+            grafico(fig, archivo_png)
+            figuras_dash.append((f"{param_sel} ({unidad})" if unidad else param_sel, fig, archivo_png))
             st.info("Este parámetro no genera alertas en el prototipo; se muestra solo para consulta.")
             st.caption("▽ = medición bajo el límite de detección («Menor a»): se grafica el valor del límite. "
                        "Las X son datos simulados.")
@@ -496,16 +711,18 @@ with tabs[1]:
     else:
         fig = px.line(serie, x="fecha", y="valor", color="punto", markers=True, log_y=log,
                       symbol="origen", symbol_map={"Real": "circle", "Simulado": "x"},
-                      labels={"valor": f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]})", "fecha": "Fecha"},
-                      category_orders={"punto": R.PUNTOS})
-        fig.add_vline(x=pd.Timestamp(ss["corte"]), line_dash="dot", line_color=GRIS_REFERENCIA)
-        fig.add_annotation(x=pd.Timestamp(ss["corte"]), y=1.02, yref="paper", text="corte línea base",
+                      labels={"valor": f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]})", "fecha": "Fecha",
+                              "punto": "Punto", "origen": "Origen"},
+                      category_orders={"punto": R.PUNTOS}, color_discrete_map=R.COLOR_PUNTO)
+        fig.add_vline(x=pd.Timestamp(CORTE), line_dash="dot", line_color=GRIS_REFERENCIA)
+        fig.add_annotation(x=pd.Timestamp(CORTE), y=1.02, yref="paper", text="corte línea base",
                            showarrow=False, font=dict(size=11, color=GRIS_REFERENCIA))
         x0, x1 = serie["fecha"].min(), serie["fecha"].max()
         # Las líneas de referencia se dibujan como trazos (no como formas) para que funcionen en escala log
         if param_sel == "Sulfato" and "ET-0F" in puntos_sel:
-            fig.add_trace(go.Scatter(x=[x0, x1], y=[R.LIMITE_SULFATO_ET0F] * 2, mode="lines",
-                                     line=dict(color="#c0392b", dash="dash"), name="Límite RCA ET-0F (250 mg/L)"))
+            fig.add_trace(go.Scatter(x=[x0, x1], y=[LIMITE] * 2, mode="lines",
+                                     line=dict(color="#c0392b", dash="dash"),
+                                     name=f"Límite RCA ET-0F ({R.fmt_num(LIMITE)} mg/L)"))
         if len(puntos_sel) == 1:
             b = base[(base["punto"] == puntos_sel[0]) & (base["clave"] == param_sel)]
             if not b.empty:
@@ -519,12 +736,25 @@ with tabs[1]:
                                      marker=dict(size=16, color="rgba(0,0,0,0)", line=dict(color="#c0392b", width=2)),
                                      name="Con alerta"))
         fig.update_layout(height=460, legend_title_text="", margin=dict(t=30))
-        st.plotly_chart(fig, width="stretch")
+        grafico(fig, archivo_png)
+        figuras_dash.append((f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]}) · {', '.join(puntos_sel)}", fig, archivo_png))
         st.caption("Seleccione un solo punto para ver la banda del rango histórico. Los círculos rojos marcan "
-                   "mediciones con alerta vigente; las X son datos simulados.")
+                   "mediciones con alerta vigente; las X son datos simulados. Colores fijos por punto: "
+                   + " · ".join(f"{p}" for p in R.PUNTOS) + ". El ícono de cámara descarga el gráfico como PNG.")
 
     st.markdown("**Tendencias del período** (descriptivas: con 5 a 14 datos por punto no son estadísticamente robustas)")
-    st.dataframe(R.tendencias(dv), width="stretch", hide_index=True)
+    tend = R.tendencias(dv)
+    tabla(tend, decimales={"pendiente_por_año": 2, "variación_primera_a_última_%": 1})
+
+    dash_html = INF.html_dashboard(
+        KPIS,
+        figuras_dash, [("Tendencias del período", tend)],
+        filtros=f"Parámetro: {param_sel} · Puntos: {', '.join(puntos_sel) or '—'} · Línea base hasta "
+                f"{pd.Timestamp(CORTE):%d/%m/%Y} · Margen {R.fmt_num(MARGEN)} %")
+    st.download_button("⬇️ Descargar dashboard (HTML)", dash_html.encode("utf-8"),
+                       f"{nombre_archivo('dashboard_el_torito', param_sel, datetime.now().strftime('%Y%m%d_%H%M'))}.html",
+                       "text/html", help="Incluye los KPIs, el gráfico visible y la tabla de tendencias. Se abre "
+                       "sin internet en cualquier navegador.")
 
 # ---------------------------------------------------------------------------
 # 3. Calidad de datos
@@ -533,58 +763,74 @@ with tabs[2]:
     st.subheader("Calidad de los datos (K1)")
     q1, q2 = st.columns([1, 2])
     with q1:
-        st.dataframe(R.k1_por_punto(dv), width="stretch")
+        tabla(R.k1_por_punto(dv), decimales={"K1 (%)": 1}, hide_index=False)
         st.caption("Inválido = copia repetida, unidad atípica, pH fuera de 0–14, concentración negativa o campo vacío.")
     with q2:
         inv = dv[~dv["valido"]]
-        st.markdown(f"**Registros inválidos: {len(inv)}** (se conservan, pero no entran a los cálculos)")
-        st.dataframe(inv[["id", "fecha", "punto", "parametro", "valor", "unidad", "motivo"]],
-                     width="stretch", height=220, hide_index=True)
+        st.markdown(f"**Registros inválidos: {fmt(len(inv), 0)}** (se conservan, pero no entran a los cálculos)")
+        tabla(inv[["id", "fecha", "punto", "parametro", "valor", "unidad", "motivo"]], height=220)
     an = dv[dv["anomalo"] != ""]
-    st.markdown(f"**Valores anómalos en revisión: {len(an)}** (no se descartan)")
-    st.dataframe(an[["id", "fecha", "punto", "parametro", "valor", "unidad", "anomalo"]],
-                 width="stretch", hide_index=True)
+    st.markdown(f"**Valores anómalos en revisión: {fmt(len(an), 0)}** (no se descartan)")
+    tabla(an[["id", "fecha", "punto", "parametro", "valor", "unidad", "anomalo"]])
     st.markdown("**Meses sin mediciones de pH, conductividad o sulfato** (la frecuencia de muestreo varía por punto; "
                 "el vacío de junio a agosto de 2021 corresponde al cambio de planilla)")
     faltan = R.meses_sin_datos(dv)
     if not faltan.empty:
-        st.dataframe(faltan.groupby("punto")["mes"].apply(lambda x: ", ".join(x)).reset_index(),
-                     width="stretch", hide_index=True)
+        tabla(faltan.groupby("punto")["mes"].apply(lambda x: ", ".join(x)).reset_index())
 
 # ---------------------------------------------------------------------------
 # 4. Alertas
 # ---------------------------------------------------------------------------
 with tabs[3]:
     st.subheader("Alertas y su ciclo: emisión → revisión → acción → cierre")
-    st.markdown("🟡 **Revisión**: fuera del rango histórico, no es incumplimiento · "
-                "🔴 **Posible superación normativa**: sulfato > 250 mg/L en ET-0F, requiere verificar vigencia del "
-                "límite y calificador · ⚪ **Calidad del dato**")
+    st.markdown(f"🟡 **Revisión**: fuera del rango histórico, no es incumplimiento · "
+                f"🔴 **Posible superación normativa**: sulfato > {R.fmt_num(LIMITE)} mg/L en ET-0F, requiere verificar "
+                "vigencia del límite y calificador · ⚪ **Calidad del dato** · 🟣 **Capacidad de la base**: el uso de "
+                "espacio entró en Alerta o Crítico")
     if base.empty:
         st.warning(AVISO_BASE_VACIA)
     if vigentes.empty:
-        st.success("No hay alertas vigentes con la línea base y el margen actuales.")
+        st.success("No hay alertas vigentes con la línea base, el margen y la capacidad actuales.")
     else:
-        fpunto = st.multiselect("Filtrar por punto", R.PUNTOS, default=R.PUNTOS, key="al_puntos")
-        ver = vigentes[vigentes["punto"].isin(fpunto)]
-        cols = ["id", "tipo", "punto", "parametro", "fecha_dato", "valor", "criterio", "simulado", "estado",
-                "responsable", "accion", "verificacion"]
-        ver = ver.assign(valor=pd.to_numeric(ver["valor"], errors="coerce").round(2), fecha_dato=ver["fecha_dato"].astype(str).str[:16])
-        st.dataframe(ver[cols].style.map(lambda v: COLOR_TIPO.get(v, ""), subset=["tipo"]),
-                     width="stretch", hide_index=True, height=300)
+        # además de los 4 puntos y la base, los puntos inválidos que tengan alertas de calidad ("Pozo 9", vacío)
+        otros_pts = sorted(set(vigentes["punto"].fillna("")) - set(R.PUNTOS) - {PUNTO_BASE})
+        opciones_punto = R.PUNTOS + [PUNTO_BASE] + otros_pts
+        # la clave depende de las opciones: si aparecen puntos nuevos, el filtro se crea de nuevo con todos marcados
+        fpunto = st.multiselect("Filtrar por punto", opciones_punto, default=opciones_punto,
+                                key="al_puntos_" + "|".join(opciones_punto), format_func=lambda p: p or "(sin punto)")
+        ver = R.columnas_rango_alertas(vigentes[vigentes["punto"].fillna("").isin(fpunto)])
+        ver["fecha_dato"] = pd.to_datetime(ver["fecha_dato"], errors="coerce")
+        cols = {"id": "id", "tipo": "Tipo", "punto": "Punto", "parametro": "Parámetro", "fecha_dato": "Fecha del dato",
+                "valor": "Valor", "unidad": "Unidad", "Rango aceptado": "Rango aceptado", "Desvío": "Desvío",
+                "criterio": "Criterio", "simulado": "Simulado", "estado": "Estado", "responsable": "Responsable",
+                "accion": "Acción", "verificacion": "Verificación"}
+        tabla(ver[list(cols)].rename(columns=cols).assign(Simulado=lambda d: d["Simulado"].map({1: "Sí", 0: "No"})),
+              decimales={"Valor": 2}, height=300,
+              estilo=lambda s: s.map(lambda v: COLOR_TIPO.get(v, ""), subset=["Tipo"]))
+        st.caption("Rango aceptado: el rango que debía cumplir el valor, guardado al emitir la alerta. Desvío: cuánto "
+                   "se pasó (unidades y % del límite superado; en la capacidad, puntos porcentuales sobre el fin del "
+                   "rango Estable). Las alertas antiguas, emitidas sin rango guardado, muestran «—».")
 
         st.markdown("**Gestionar una alerta**")
         puede_gestionar = ss["rol"] in ("Encargado ambiental", "Administrador")
         if not puede_gestionar:
             st.info("Para gestionar alertas, seleccione el rol Encargado ambiental o Administrador.")
-        etiquetas = {r.id: f"{r.id} · {r.tipo} · {r.punto} · {r.parametro} · {str(r.fecha_dato)[:10]} · {r.estado}"
+        etiquetas = {r.id: f"{r.id} · {r.tipo} · {r.punto} · {r.parametro} · {R.fmt_fecha(r.fecha_dato, False)} · {r.estado}"
                      for r in ver.itertuples()}
         if ss.get("alerta_sel") not in etiquetas:
             ss.pop("alerta_sel", None)
         if etiquetas:
             elegida = st.selectbox("Alerta", list(etiquetas), format_func=lambda i: etiquetas[i], key="alerta_sel")
             a = ver[ver["id"] == elegida].iloc[0]
-            st.write(f"**Criterio:** {a['criterio']} · **Emitida:** {a['emitida']} · **Estado:** {a['estado']}"
-                     + (" · ⚠️ dato SIMULADO" if a["simulado"] else ""))
+            ficha_a = {
+                "Tipo": a["tipo"], "Punto": a["punto"], "Parámetro": a["parametro"],
+                "Fecha del dato": R.fmt_fecha(a["fecha_dato"]),
+                "Valor": f"{R.fmt_num(a['valor'])} {a['unidad'] or ''}".strip(),
+                "Rango aceptado": a["Rango aceptado"], "Desvío": a["Desvío"],
+                "Criterio": a["criterio"], "Emitida": R.fmt_fecha(a["emitida"]), "Estado": a["estado"],
+                "Dato simulado": "Sí ⚠️" if a["simulado"] else "No",
+            }
+            st.table(pd.DataFrame(list(ficha_a.items()), columns=["Campo", "Alerta seleccionada"]).set_index("Campo"))
             g1, g2, g3 = st.columns(3)
             with g1.form("revisar"):
                 st.markdown("**1. Revisión**")
@@ -595,7 +841,9 @@ with tabs[3]:
                     st.rerun()
             with g2.form("accion"):
                 st.markdown("**2. Acción**")
-                acc = st.text_area("Acción decidida", placeholder="Ej.: solicitar remuestreo del Pozo 8/A y revisar el dren")
+                ejemplo = ("Ej.: solicitar ampliar el plan de la base de datos" if a["tipo"] == R.TIPO_CAPACIDAD
+                           else "Ej.: solicitar remuestreo del Pozo 8/A y revisar el dren")
+                acc = st.text_area("Acción decidida", placeholder=ejemplo)
                 if st.form_submit_button("Registrar acción", disabled=not puede_gestionar or a["estado"] != "Revisada"):
                     if acc.strip():
                         A.accion_alerta(con, a["id"], acc, ss["usuario"], ss["rol"])
@@ -611,10 +859,38 @@ with tabs[3]:
                         st.rerun()
                     else:
                         st.error("La verificación es obligatoria para cerrar.")
-    st.metric("K2 · tiempo de respuesta (h)", fmt(k2, 2))
-    st.metric("K3 · alertas cerradas con verificación", fmt(k3, 1, " %"))
+    m1, m2 = st.columns(2)
+    m1.metric("K2 · tiempo de respuesta (h)", fmt(k2, 2), border=True,
+              help="Horas promedio entre la emisión de la alerta y el registro de la acción.")
+    m2.metric("K3 · alertas cerradas con verificación", fmt(k3, 1, " %"), border=True,
+              help="Alertas cerradas con verificación / alertas emitidas × 100.")
+
+    st.markdown("### Rangos de alerta vigentes")
+    st.caption(f"Por punto y parámetro: rango histórico con datos reales hasta el {pd.Timestamp(CORTE):%d/%m/%Y}, "
+               f"rango ampliado por el margen de {R.fmt_num(MARGEN)} % (fuera de él se emite una alerta de Revisión) "
+               "y límite normativo cuando existe.")
+    tabla(rangos, decimales={c: 2 for c in rangos.columns if "Rango" in c or "histórico" in c})
+
+    with st.expander("⚙️ Configuración oficial de las alertas (guardada en la base)"):
+        st.number_input("Límite de sulfato en ET-0F (mg/L, RCA N.º 02/2020)", min_value=1.0, step=10.0,
+                        key="cfg_limite", disabled=not puede_configurar(), format="%g")
+        st.caption("La fecha de corte y el margen se cambian en la barra lateral. Los cambios se aplican al "
+                   "presionar «💾 Guardar configuración».")
+        aviso_pendientes(R.CLAVES_ALERTAS, "cfg_guardar_alertas")
+        if puede_configurar():
+            st.button("Restablecer línea base, margen y límite", on_click=restablecer_cfg, args=(R.CLAVES_ALERTAS,))
+        else:
+            st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar estos valores.")
+        ct = A.leer_config_tabla(con)
+        ct["modificado_el"] = pd.to_datetime(ct["modificado_el"], errors="coerce")
+        ct["valor"] = [A._mostrar(k, v) for k, v in zip(ct["clave"], ct["valor"])]
+        tabla(ct.rename(columns={"clave": "Clave", "valor": "Valor", "descripcion": "Descripción",
+                                 "modificado_por": "Modificado por", "modificado_el": "Modificado el"}))
+
     with st.expander("Bitácora (trazabilidad de acciones)"):
-        st.dataframe(A.leer_bitacora(con), width="stretch", hide_index=True)
+        bit = A.leer_bitacora(con)
+        bit["momento"] = pd.to_datetime(bit["momento"], errors="coerce")
+        tabla(bit)
 
 # ---------------------------------------------------------------------------
 # 5. Matriz ambiental
@@ -626,31 +902,88 @@ with tabs[4]:
                 "**Sensibilidad**: P' = 2M + E + D (baja 4–6, media 7–9, alta 10–12)")
 
     with st.expander("Variables de ingreso de la matriz", expanded=True):
-        v1, v2, v3 = st.columns(3)
-        v1.markdown("**Calculadas con los datos de agua**")
-        v1.metric("pH mínimo medido (T1)", fmt(variables["ph_min"], 2))
-        v1.metric("Sulfato mediano del Pozo 8/A (T2)", fmt(variables["sulfato_pozo_mediana"], 0, " mg/L"))
-        v1.metric("Sulfato máximo en ET-0F (T3, T4)", fmt(variables["sulfato_et0f_max"], 0, " mg/L"))
-        v2.markdown("**Plataforma (editables)**")
-        v2.number_input("N.º de notebooks", 1, 500, key="eq_n_notebooks")
-        v2.number_input("Potencia media por notebook (W)", 1.0, 500.0, key="eq_w_notebook")
-        v2.number_input("Potencia del router (W)", 1.0, 200.0, key="eq_w_router")
-        v3.number_input("Horas de uso por día", 1.0, 24.0, key="eq_horas_dia")
-        v3.number_input("Días de uso por mes", 1, 31, key="eq_dias_mes")
-        v3.number_input("vCPU del servidor en la nube", 1, 256, key="eq_vcpu")
-        v3.metric("Consumo local estimado (K4)", fmt(kwh, 0, " kWh/año"))
+        v1, v2, v3, v4 = st.columns(4)
+        v1.metric("pH mínimo medido (T1)", fmt(variables["ph_min"], 2), border=True)
+        v2.metric("Sulfato mediano del Pozo 8/A (T2)", fmt(variables["sulfato_pozo_mediana"], 0, " mg/L"), border=True)
+        v3.metric("Sulfato máximo en ET-0F (T3, T4)", fmt(variables["sulfato_et0f_max"], 0, " mg/L"), border=True)
+        v4.number_input("vCPU del servidor en la nube (R5–R7)", 1, 256, key="eq_vcpu")
 
-    with st.expander("Umbrales para calcular la magnitud M (criterio del grupo, ajustables)"):
+        st.markdown("**Equipos de la plataforma** (Ecuación 1 por equipo: kWh/año = cantidad · potencia · "
+                    "horas/día · días/mes · 12 / 1000)")
+        if puede_configurar():
+            st.caption("Agregue filas con ➕ al final de la tabla, quítelas seleccionándolas y con 🗑️, y presione "
+                       "**Guardar equipos**. Solo los equipos activos suman.")
+            editado = st.data_editor(
+                equipos, key=f"eq_editor_{ss['eq_n']}", num_rows="dynamic", hide_index=True, width="stretch",
+                column_order=["nombre", "tipo", "cantidad", "potencia_w", "horas_dia", "dias_mes", "activo"],
+                column_config={
+                    "id": None,
+                    "nombre": st.column_config.TextColumn("Equipo", required=True, width="large"),
+                    "tipo": st.column_config.SelectboxColumn("Tipo", options=R.TIPOS_EQUIPO, required=True,
+                                                             default="Notebook"),
+                    "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0, step=1, default=1, format="localized",
+                                                              help="Número entero ≥ 0."),
+                    "potencia_w": st.column_config.NumberColumn("Potencia (W)", min_value=0.0, step=1.0, default=30.0,
+                                                                format="localized",
+                                                                help="Potencia media por unidad, > 0."),
+                    "horas_dia": st.column_config.NumberColumn("Horas/día", min_value=0.0, max_value=24.0, step=0.5,
+                                                               default=8.0, format="localized", help="Mayor que 0 y como máximo 24."),
+                    "dias_mes": st.column_config.NumberColumn("Días/mes", min_value=0, max_value=31, step=1,
+                                                              default=22, format="localized", help="Mayor que 0 y como máximo 31."),
+                    "activo": st.column_config.CheckboxColumn("Activo", default=True),
+                })
+            errores_eq = R.validar_equipos(editado)
+            cambio_pend = not editado.reset_index(drop=True).equals(equipos.reset_index(drop=True))
+            if cambio_pend and not errores_eq:
+                st.info(f"Cambios sin guardar · con ellos el consumo sería {fmt(R.kwh_anual_equipos(editado), 1)} "
+                        f"kWh/año y {R.n_equipos_activos(editado)} equipos activos.")
+            b_eq1, b_eq2 = st.columns([1, 1])
+            if b_eq2.button("↺ Restablecer equipos iniciales", help="Pide confirmación. Queda en la bitácora."):
+                confirmar_restablecer_equipos()
+            if b_eq1.button("Guardar equipos", type="primary", disabled=not cambio_pend):
+                if errores_eq:
+                    st.error("No se guardaron los equipos:\n\n" + "\n".join(f"- {e}" for e in errores_eq))
+                else:
+                    n = A.guardar_equipos(con, editado, ss["usuario"], ss["rol"])
+                    ss["msg"] = f"Equipos guardados: {n} cambio(s) registrados en la bitácora."
+                    ss["eq_n"] += 1
+                    st.rerun()
+        else:
+            st.caption("🔒 Modo lectura: solo el Encargado ambiental o el Administrador pueden modificar los equipos.")
+        st.markdown("**Aporte de cada equipo**")
+        tabla(tabla_equipos_salida().drop(columns=["ID"]), decimales={"kWh/año": 1, "Aporte (%)": 1,
+                                                                      "Potencia (W)": 1, "Horas/día": 1})
+        e1, e2 = st.columns(2)
+        e1.metric("Consumo local estimado (K4, R3, R4)", fmt(kwh, 1, " kWh/año"), border=True,
+                  help="Suma de la Ecuación 1 de los equipos activos.")
+        e2.metric("Equipos activos (K6, R1, R2, R10)", fmt(n_equipos, 0), border=True,
+                  help="Suma de las cantidades de los equipos activos.")
+
+    with st.expander("Umbrales para calcular la magnitud M (configuración oficial, guardada en la base)"):
         x1, x2, x3 = st.columns(3)
-        x1.number_input("T1: pH bajo el cual M = 2", step=0.1, key="u_ph_u1")
-        x1.number_input("T1: pH bajo el cual M = 3", step=0.1, key="u_ph_u2")
-        x2.number_input("T2: veces el agua natural sobre la cual M = 2", step=0.1, key="u_pozo_u1")
-        x2.number_input("T2: veces el agua natural sobre la cual M = 3", step=0.1, key="u_pozo_u2")
-        x3.number_input("T3/T4: fracción del límite sobre la cual M = 2", step=0.05, key="u_et0f_u1")
-        x3.number_input("T3/T4: fracción del límite sobre la cual M = 3", step=0.05, key="u_et0f_u2")
-        st.button("Restablecer umbrales", on_click=restablecer_umbrales)
-        st.caption("Referencias: agua natural del acuífero ≈ 200 mg/L de sulfato y límite de 250 mg/L en ET-0F (RCA "
-                   "N.º 02/2020). Los cortes de pH y de las razones son criterio del grupo.")
+        dis = not puede_configurar()
+        etiquetas_u = [
+            (x1, "ph_u1", "T1: pH bajo el cual M = 2", 0.1), (x1, "ph_u2", "T1: pH bajo el cual M = 3", 0.1),
+            (x2, "pozo_u1", "T2: veces el agua natural sobre la cual M = 2", 0.1),
+            (x2, "pozo_u2", "T2: veces el agua natural sobre la cual M = 3", 0.1),
+            (x3, "et0f_u1", "T3/T4: fracción del límite sobre la cual M = 2", 0.05),
+            (x3, "et0f_u2", "T3/T4: fracción del límite sobre la cual M = 3", 0.05),
+            (x1, "kwh_u1", "R3/R4: kWh/año sobre los cuales M = 2", 100.0),
+            (x1, "kwh_u2", "R3/R4: kWh/año sobre los cuales M = 3", 1000.0),
+            (x2, "equipos_u1", "R1/R2/R10: equipos sobre los cuales M = 2", 1.0),
+            (x2, "equipos_u2", "R1/R2/R10: equipos sobre los cuales M = 3", 1.0),
+            (x3, "vcpu_u1", "R5–R7: vCPU sobre las cuales M = 2", 1.0),
+            (x3, "vcpu_u2", "R5–R7: vCPU sobre las cuales M = 3", 1.0),
+        ]
+        for col, k, etq, paso in etiquetas_u:
+            col.number_input(etq, step=paso, key="cfg_u_" + k, disabled=dis, format="%g")
+        aviso_pendientes(R.CLAVES_UMBRALES, "cfg_guardar_umbrales")
+        if puede_configurar():
+            st.button("Restablecer umbrales", on_click=restablecer_cfg, args=(R.CLAVES_UMBRALES,))
+        else:
+            st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar los umbrales.")
+        st.caption(f"Referencias: agua natural del acuífero ≈ 200 mg/L de sulfato y límite de {R.fmt_num(LIMITE)} mg/L "
+                   "en ET-0F (RCA N.º 02/2020). Los cortes de pH y de las razones son criterio del grupo.")
 
     with st.expander("Ajustar puntajes de filas sin regla de datos"):
         fijas = [f[0] for f in R.MATRIZ_TRANQUE + R.MATRIZ_PLATAFORMA if not f[-1]]
@@ -675,11 +1008,11 @@ with tabs[4]:
     st.markdown("### Resumen y sensibilidad")
     r1, r2 = st.columns(2)
     for col, nombre, m in [(r1, "Tranque", mt), (r2, "Plataforma", mp)]:
-        resumen = pd.DataFrame({
+        resumen_m = pd.DataFrame({
             "P = M+E+D": m["Prioridad"].value_counts(),
             "P' = 2M+E+D": m["Prioridad P'"].value_counts()}).reindex(["Alta", "Media", "Baja"]).fillna(0).astype(int)
         col.markdown(f"**{nombre}** · significativos: {int((m['Significativo'] == 'Sí').sum())} de {len(m)}")
-        col.dataframe(resumen, width="stretch")
+        col.dataframe(R.formato_cl(resumen_m), width="stretch")
     st.caption("Con P' (magnitud con doble peso) las filas de la plataforma, todas de magnitud pequeña, dejan de ser "
                "prioridad alta, mientras que T2 se mantiene alta: las prioridades altas de la plataforma se deben a "
                "la extensión y duración globales de los impactos sobre clima y recursos, no a su magnitud.")
@@ -690,42 +1023,165 @@ with tabs[4]:
 with tabs[5]:
     st.subheader("Indicadores (KPI)")
     kpi = tabla_kpi()
-    st.dataframe(kpi, width="stretch", hide_index=True)
+    tabla(kpi.drop(columns=["Valor (número)"]))
     st.markdown("**Línea base de K9 a K11** (rango histórico con datos reales hasta el corte)")
-    st.dataframe(base, width="stretch", hide_index=True)
+    tabla(base, decimales={"minimo": 2, "mediana": 2, "maximo": 2})
+    st.caption("La tabla «Rangos de alerta vigentes», con el rango ampliado por el margen y el límite normativo, "
+               "está en la pestaña Alertas.")
 
 # ---------------------------------------------------------------------------
-# 7. Informe de salida
+# 7. Base de datos: capacidad y alerta de llenado
 # ---------------------------------------------------------------------------
 with tabs[6]:
+    st.subheader("Capacidad de la base de datos")
+    cargas = A.leer_cargas(con)
+    conteo = A.conteo_tablas(con)
+    crec = R.crecimiento_cargas(cargas)
+    ritmo = R.ritmo_mb_mes(cargas)
+    m70 = R.meses_hasta(MB_USADOS, CAPACIDAD, cfg["cap_alerta_pct"], ritmo)
+    m100 = R.meses_hasta(MB_USADOS, CAPACIDAD, 100.0, ritmo)
+
+    g_col, i_col = st.columns([1, 1.4])
+    with g_col:
+        gauge = go.Figure(go.Indicator(
+            mode="gauge+number", value=USO_PCT,
+            number={"suffix": " %", "valueformat": ",.1f"},
+            title={"text": f"Uso de la base · {NIVEL_USO}"},
+            gauge={"axis": {"range": [0, 100], "ticksuffix": " %"},
+                   "bar": {"color": "#243B53", "thickness": 0.3},
+                   "steps": [{"range": [0, cfg["cap_alerta_pct"]], "color": R.COLOR_RANGO_USO["Estable"]},
+                             {"range": [cfg["cap_alerta_pct"], cfg["cap_critico_pct"]], "color": R.COLOR_RANGO_USO["Alerta"]},
+                             {"range": [cfg["cap_critico_pct"], 100], "color": R.COLOR_RANGO_USO["Crítico"]}]}))
+        gauge.update_layout(height=270, margin=dict(t=60, b=10, l=45, r=45))
+        grafico(gauge, nombre_archivo("uso_base_de_datos", datetime.now().strftime("%Y%m%d")))
+        st.caption(f"🟢 Estable < {R.fmt_num(cfg['cap_alerta_pct'])} % · 🟡 Alerta "
+                   f"{R.fmt_num(cfg['cap_alerta_pct'])}–{R.fmt_num(cfg['cap_critico_pct'])} % · 🔴 Crítico > "
+                   f"{R.fmt_num(cfg['cap_critico_pct'])} %")
+    with i_col:
+        a1, a2 = st.columns(2)
+        a1.metric("Espacio usado", f"{fmt(MB_USADOS, 2)} MB", f"de {fmt(CAPACIDAD, 0)} MB contratados",
+                  delta_color="off", delta_arrow="off", border=True,
+                  help="page_count × page_size de SQLite. La capacidad contratada es configurable (Administrador).")
+        a2.metric("Registros", fmt(conteo["registros"], 0),
+                  f"{fmt(sum(conteo.values()), 0)} filas en todas las tablas", delta_color="off", delta_arrow="off",
+                  border=True, help="Registros de calidad de agua; debajo, el total de filas de todas las tablas.")
+        a3, a4 = st.columns(2)
+        a3.metric("Crecimiento por carga (promedio)",
+                  "—" if crec["n"] == 0 else f"{fmt(crec['promedio'] * 1024, 1)} kB",
+                  "0 cargas" if crec["n"] == 0 else
+                  f"mín. {fmt(crec['minimo'] * 1024, 1)} · máx. {fmt(crec['maximo'] * 1024, 1)} kB · "
+                  f"{crec['n']} carga{'s' if crec['n'] != 1 else ''}",
+                  delta_color="off", delta_arrow="off", border=True,
+                  help="Tamaño después − tamaño antes de cada carga registrada (archivo o campaña).")
+        a4.metric("Ritmo de crecimiento", "—" if pd.isna(ritmo) else f"{fmt(ritmo * 1024, 1)} kB/mes",
+                  "entre la primera y la última carga", delta_color="off", delta_arrow="off", border=True,
+                  help="Suma del crecimiento de las cargas / meses entre la primera y la última carga.")
+        a5, a6 = st.columns(2)
+        a5.metric(f"Proyección: llegar al {R.fmt_num(cfg['cap_alerta_pct'])} %", R.texto_meses(m70), border=True,
+                  help="Tiempo hasta el inicio del rango Alerta, al ritmo actual.")
+        a6.metric("Proyección: llenarse (100 %)", R.texto_meses(m100), border=True,
+                  help="Tiempo hasta usar toda la capacidad contratada, al ritmo actual.")
+        if NIVEL_USO != "Estable":
+            st.warning(f"El uso de la base está en rango **{NIVEL_USO}**: se emitió una alerta de tipo «Capacidad de "
+                       "la base» en la pestaña Alertas. Evalúe ampliar la capacidad contratada.")
+
+    st.markdown("**Tamaño de la base en el tiempo** (una medición antes y después de cada carga)")
+    if cargas.empty:
+        st.info("Todavía no hay cargas registradas (las cargas se registran desde esta versión).")
+    else:
+        hist = pd.concat([pd.DataFrame({"momento": [cargas["momento"].iat[0]], "MB": [cargas["mb_antes"].iat[0]]}),
+                          cargas.rename(columns={"mb_despues": "MB"})[["momento", "MB"]]], ignore_index=True)
+        hist["momento"] = pd.to_datetime(hist["momento"])
+        hist = pd.concat([hist, pd.DataFrame({"momento": [pd.Timestamp.now()], "MB": [MB_USADOS]})], ignore_index=True)
+        fig_t = go.Figure(go.Scatter(x=hist["momento"], y=hist["MB"], mode="lines+markers", line_shape="hv",
+                                     name="Tamaño (MB)", line=dict(color="#2E86DE"),
+                                     hovertemplate="%{x|%d/%m/%Y %H:%M}<br>%{y:,.3f} MB<extra></extra>"))
+        for etq, pct, color in [("Alerta", cfg["cap_alerta_pct"], R.COLOR_RANGO_USO["Alerta"]),
+                                ("Crítico", cfg["cap_critico_pct"], R.COLOR_RANGO_USO["Crítico"])]:
+            mb_lim = CAPACIDAD * pct / 100
+            if mb_lim <= 3 * max(hist["MB"].max(), 1e-9):   # solo si la línea no aplasta el gráfico
+                fig_t.add_hline(y=mb_lim, line_dash="dash", line_color=color,
+                                annotation_text=f"{etq} ({R.fmt_num(pct)} %)", annotation_position="top left")
+        fig_t.update_layout(height=320, margin=dict(t=30), xaxis_title="Fecha", yaxis_title="MB", showlegend=False)
+        fig_t.update_xaxes(type="date", tickformat="%d/%m/%Y %H:%M")
+        grafico(fig_t, nombre_archivo("tamano_base_de_datos", datetime.now().strftime("%Y%m%d")))
+        st.markdown("**Cargas registradas**")
+        tc = cargas.assign(crecimiento_kb=(cargas["mb_despues"] - cargas["mb_antes"]) * 1024)
+        tc["momento"] = pd.to_datetime(tc["momento"])
+        tabla(tc.rename(columns={"id": "ID", "momento": "Momento", "usuario": "Usuario", "origen": "Origen",
+                                 "n_registros": "N.º registros", "mb_antes": "MB antes", "mb_despues": "MB después",
+                                 "crecimiento_kb": "Crecimiento (kB)"}).sort_values("ID", ascending=False),
+              decimales={"MB antes": 3, "MB después": 3, "Crecimiento (kB)": 1})
+
+    st.markdown("**Capacidad contratada y rangos de uso** (configuración oficial)")
+    k1c, k2c, k3c = st.columns(3)
+    dis_cap = not es_admin()
+    k1c.number_input("Capacidad contratada (MB)", min_value=0.01, step=50.0, format="%g", key="cfg_capacidad_mb",
+                     disabled=dis_cap, help="Por defecto 500 MB (referencia de un plan gratuito en la nube). "
+                     "Para probar la alerta, bájela por ejemplo a 0,25 MB y guarde.")
+    k2c.number_input("Inicio del rango Alerta (%)", min_value=1.0, max_value=99.0, step=5.0, format="%g",
+                     key="cfg_cap_alerta_pct", disabled=dis_cap)
+    k3c.number_input("Inicio del rango Crítico (%)", min_value=1.0, max_value=100.0, step=5.0, format="%g",
+                     key="cfg_cap_critico_pct", disabled=dis_cap)
+    if es_admin():
+        aviso_pendientes(R.CLAVES_CAPACIDAD, "cfg_guardar_capacidad")
+        st.button("Restablecer capacidad y rangos por defecto (500 MB, 70 %, 90 %)", on_click=restablecer_cfg,
+                  args=(R.CLAVES_CAPACIDAD,))
+    else:
+        st.caption("🔒 Solo el Administrador puede cambiar la capacidad y los rangos de uso.")
+
+# ---------------------------------------------------------------------------
+# 8. Informe de salida
+# ---------------------------------------------------------------------------
+with tabs[7]:
     st.subheader("Informe de salida")
     kpi = tabla_kpi()
-    resumen = {
-        "Fecha del informe": datetime.now().strftime("%d/%m/%Y %H:%M"),
-        "Usuario y rol": f"{ss['usuario']} ({ss['rol']})",
-        "Registros cargados": len(dv),
-        "Registros simulados": int(registros["simulado"].sum()),
-        "K1 datos válidos": fmt(R.k1(dv), 1, " %"),
-        "Línea base hasta": f"{pd.Timestamp(ss['corte']):%d/%m/%Y}",
-        "Margen de tolerancia": f"{ss['margen']} %",
-        "Alertas vigentes": len(vigentes),
-        "Posibles superaciones normativas": int((vigentes["tipo"] == "Posible superación normativa").sum()),
-        "K2 tiempo de respuesta": fmt(k2, 2, " h"),
-        "K3 alertas cerradas con verificación": fmt(k3, 1, " %"),
-        "Matriz del tranque (alta/media/baja)": "/".join(str(int((mt["Prioridad"] == p).sum())) for p in ["Alta", "Media", "Baja"]),
-        "Matriz de la plataforma (alta/media/baja)": "/".join(str(int((mp["Prioridad"] == p).sum())) for p in ["Alta", "Media", "Baja"]),
-        "Impactos significativos del tranque": int((mt["Significativo"] == "Sí").sum()),
-        "Consumo eléctrico local estimado": fmt(kwh, 0, " kWh/año"),
-    }
-    st.table(pd.DataFrame([(k, str(v)) for k, v in resumen.items()], columns=["Concepto", "Valor"]).set_index("Concepto"))
+
+    def _fila(concepto, valor, unidad="", texto=None):
+        if texto is None:
+            texto = (R.fmt_num(valor) + (f" {unidad}" if unidad else "")) if isinstance(valor, (int, float)) else str(valor)
+        return {"Concepto": concepto, "Valor": valor, "Unidad": unidad, "Texto": texto}
+
+    k1v = R.k1(dv)
+    resumen = [
+        _fila("Fecha del informe", datetime.now().replace(microsecond=0), "", datetime.now().strftime("%d/%m/%Y %H:%M")),
+        _fila("Usuario y rol", f"{ss['usuario']} ({ss['rol']})"),
+        _fila("Registros cargados", len(dv), "registros"),
+        _fila("Registros simulados", int(registros["simulado"].sum()), "registros"),
+        _fila("K1 datos válidos", round(k1v, 1), "%"),
+        _fila("Línea base hasta", pd.Timestamp(CORTE).to_pydatetime(), "", f"{pd.Timestamp(CORTE):%d/%m/%Y}"),
+        _fila("Margen de tolerancia", float(MARGEN), "%"),
+        _fila("Límite de sulfato en ET-0F", float(LIMITE), "mg/L"),
+        _fila("Alertas vigentes", len(vigentes), "alertas"),
+        _fila("Posibles superaciones normativas", n_superacion, "alertas"),
+        _fila("K2 tiempo de respuesta", None if pd.isna(k2) else round(k2, 2), "h", fmt(k2, 2, " h")),
+        _fila("K3 alertas cerradas con verificación", None if pd.isna(k3) else round(k3, 1), "%", fmt(k3, 1, " %")),
+        _fila("Matriz del tranque (alta/media/baja)",
+              "/".join(str(int((mt["Prioridad"] == p).sum())) for p in ["Alta", "Media", "Baja"])),
+        _fila("Matriz de la plataforma (alta/media/baja)",
+              "/".join(str(int((mp["Prioridad"] == p).sum())) for p in ["Alta", "Media", "Baja"])),
+        _fila("Impactos significativos del tranque", int((mt["Significativo"] == "Sí").sum()), "impactos"),
+        _fila("Equipos activos de la plataforma", n_equipos, "equipos"),
+        _fila("Consumo eléctrico local estimado", round(kwh, 1), "kWh/año"),
+        _fila("Uso de la base de datos", round(USO_PCT, 2), "%",
+              f"{fmt(USO_PCT, 1, ' %')} ({fmt(MB_USADOS, 2)} de {fmt(CAPACIDAD, 0)} MB, rango {NIVEL_USO})"),
+    ]
+    st.table(pd.DataFrame([(f["Concepto"], f["Texto"]) for f in resumen], columns=["Concepto", "Valor"]).set_index("Concepto"))
     serie_s = R.serie_clave(dv)
     serie_s = serie_s[serie_s["clave"] == "Sulfato"]
-    xls = INF.excel(resumen, mt, mp, vigentes, kpi, base, dv[~dv["valido"]],
-                    A.leer_bitacora(con), dv.drop(columns=["clave"]))
-    htm = INF.html(resumen, mt, mp, vigentes, kpi, base, serie_s, ss["corte"])
+    eq_salida = tabla_equipos_salida()
+    cargas_salida = A.leer_cargas(con)
+    bit_salida = A.leer_bitacora(con)
+    xls = INF.excel(resumen, mt, mp, vigentes, kpi, base, dv[~dv["valido"]], bit_salida, dv.drop(columns=["clave"]),
+                    equipos=eq_salida, rangos=rangos, cargas=cargas_salida)
+    htm = INF.html(resumen, mt, mp, vigentes, kpi.drop(columns=["Valor (número)"]), base, serie_s, CORTE,
+                   equipos=eq_salida.drop(columns=["ID"]), rangos=rangos, limite=LIMITE)
     sello = datetime.now().strftime("%Y%m%d_%H%M")
     d1, d2 = st.columns(2)
     d1.download_button("📊 Descargar informe Excel", xls, f"informe_el_torito_{sello}.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
     d2.download_button("📄 Descargar informe HTML (imprimible a PDF)", htm.encode("utf-8"),
                        f"informe_el_torito_{sello}.html", "text/html", width="stretch")
+    st.caption("El Excel incluye las hojas Resumen, Matriz tranque, Matriz plataforma, Indicadores, Alertas (con rango "
+               "aceptado y desvío), Línea base, Rangos de alerta, Equipos, Cargas de la base, Datos inválidos, "
+               "Bitácora y Datos validados. Los números y fechas se guardan como números y fechas.")
