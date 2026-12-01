@@ -40,7 +40,7 @@ pytest test_reglas.py -q          # 37 pruebas
 | Variable | Dónde se ingresa | Formato |
 |---|---|---|
 | Datos de calidad de agua | Pestaña **Datos de ingreso** → cargar archivos | **Uno o varios archivos a la vez** (CSV y Excel mezclados) con columnas `fecha, punto, parametro, valor, unidad` y opcionales `calificador, grupo, fuente, simulado` (descargue la plantilla). Se muestra un resumen por archivo (leídos, inválidos o el error) y una vista previa combinada; un archivo con error no impide cargar los demás |
-| Una campaña de terreno | **Datos de ingreso** → ingreso de campaña | Punto, fecha y hora una sola vez, y una tabla Parámetro / Valor (los 49 parámetros de la base, con pH, Conductividad, Sulfato y Temperatura primero). La unidad y el grupo se asignan solos; se ignoran las filas sin valor y se acepta la coma decimal; casilla "simulado" activada por defecto |
+| Una campaña de terreno | **Datos de ingreso** → ingreso de campaña | Punto, fecha y hora una sola vez, y una tabla Parámetro / Valor (los 49 parámetros de la base, con pH, Conductividad, Sulfato y Temperatura primero). La unidad y el grupo se asignan solos; se ignoran las filas sin valor y se acepta la coma decimal; casilla "simulado" desactivada por defecto (los datos ingresados se tratan como reales) |
 | Corrección de un dato | **Datos de ingreso** → corregir un valor | Se elige el registro por su ID, en un desplegable filtrado por punto y parámetro, o seleccionando su fila en la tabla de registros. Se muestra su ficha (fecha, punto, parámetro, valor actual, unidad, calificador, fuente, simulado, válido y motivo); el nuevo valor viene precargado, se ve «actual → nuevo» y se exige un motivo (queda en la bitácora) |
 | Línea base y margen | Barra lateral | Fecha de corte de la línea base y margen de tolerancia (%) |
 | Equipos de la plataforma | Pestaña **Matriz ambiental** → variables de ingreso | N.º de notebooks, potencias (W), horas por día, días por mes, vCPU del servidor |
@@ -116,28 +116,23 @@ Pestaña **Informe de salida**:
 - **Informe HTML** con resumen, matrices, indicadores, alertas, línea base y gráfico de sulfato. Para
   obtener un PDF: abrirlo en el navegador → Imprimir → Guardar como PDF.
 
-## 6. Demostración (pestaña Demo)
+## 6. Instrucciones de uso
 
-| Escenario | Qué hace | Resultado esperado |
-|---|---|---|
-| 1 · Normal | Agrega mediciones simuladas de la laguna dentro de su rango | Ninguna alerta |
-| 2 · Anómalo (datos reales) | Línea base solo hasta el 28/02/2022; evalúa los datos posteriores | 30 alertas 🟡; la más clara: Pozo 8/A, sulfato y conductividad suben juntos desde abril de 2022 |
-| 3 · Superación simulada | Agrega un sulfato **simulado** de 300 mg/L en ET-0F | 1 alerta 🔴 y T3/T4 pasan a M3 en la matriz |
-| Limpiar | Borra los datos simulados | Vuelve a la base real |
-
-Guion sugerido (5 minutos): carga y K1 → escenario 1 → escenario 2, dashboard del Pozo 8/A y cierre de una
-alerta (K2 y K3 cambian) → escenario 3, alerta roja y matriz recalculada → descarga del informe de salida.
+El botón **📖 Instrucciones de uso**, arriba en la barra lateral, abre una ventana con la guía rápida: qué hacer
+antes de empezar, cómo ingresar datos, qué muestra cada pestaña y qué puede hacer cada rol. Los casos de
+prueba manuales (archivos de ejemplo con su resultado esperado) se entregan aparte, en
+`Datos_de_prueba_El_Torito.zip`.
 
 ## 7. Roles
 
 - **Operador**: carga archivos, ingresa campañas y corrige datos.
 - **Encargado ambiental**: revisa, registra acciones y cierra alertas. No ve los formularios de carga, campaña
   ni corrección (en su lugar, un aviso).
-- **Administrador**: todo lo anterior y **reiniciar la base**, que exige marcar la casilla «Confirmo que quiero
-  borrar todo» (se desmarca sola después de cada reinicio).
+- **Administrador**: todo lo anterior. En la versión oficial no existe un botón para borrar la base: los datos,
+  las alertas y la bitácora no se pueden eliminar desde la aplicación.
 
 Cada acción queda registrada en la bitácora (quién, cuándo y qué). Las escrituras en la base pasan por un
-candado y el reinicio es una sola transacción, por lo que varios clics seguidos no dejan la base a medias.
+candado, por lo que varios clics seguidos no dejan la base a medias.
 
 ## 7.1 Modo oscuro
 
@@ -155,7 +150,7 @@ Opción recomendada: **Streamlit Community Cloud** (gratuito, con HTTPS).
 4. **Deploy**. La aplicación queda en una dirección `https://<nombre>.streamlit.app`.
 
 Si el servidor se reinicia, la base se vuelve a crear automáticamente con los datos reales (las alertas
-gestionadas en la demo se pierden; para conservarlas habría que usar una base externa).
+gestionadas se pierden; para conservarlas habría que usar una base externa).
 
 ## 9. Estructura
 

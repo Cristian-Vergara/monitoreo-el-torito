@@ -29,8 +29,6 @@ COLOR_TIPO = {"Posible superación normativa": "background-color:#fadbd8;color:#
               "Calidad del dato": "background-color:#e7edf3;color:#1F2933"}
 GRIS_REFERENCIA = "#7B8DA0"   # línea y texto del corte: legible sobre fondo claro y oscuro
 SEPARADOR_OTROS = "── Otros parámetros (solo visualización) ──"
-FECHA_DEMO = pd.Timestamp("2022-10-15 10:00")   # fecha de los registros simulados de la demo
-CORTE_ANOMALO = date(2022, 2, 28)
 
 # ---------------------------------------------------------------------------
 # Acceso (sitio seguro): si se define APP_PASSWORD en secrets o variables de entorno,
@@ -88,62 +86,6 @@ for _k, _v in {"n_notebooks": 3, "w_notebook": 30.0, "w_router": 10.0, "horas_di
                "dias_mes": 22, "vcpu": 2}.items():
     ss.setdefault("eq_" + _k, _v)
 
-# ---------------------------------------------------------------------------
-# Escenarios de demostración (se ejecutan antes de dibujar los controles)
-# ---------------------------------------------------------------------------
-def _simulado(punto, clave_, valor):
-    nombre, grupo = R.ALIAS_PARAMETRO[clave_.lower()]
-    return {"fuente": "Simulado (demo)", "fecha": FECHA_DEMO, "punto": punto, "parametro": nombre,
-            "valor": valor, "unidad": R.UNIDAD_CLAVE[clave_], "calificador": "Igual", "grupo": grupo, "simulado": 1}
-
-
-def escenario_normal():
-    A.borrar_simulados(con)
-    filas = [_simulado("Laguna AO-3", "pH", 7.6), _simulado("Laguna AO-3", "Conductividad", 2900),
-             _simulado("Laguna AO-3", "Sulfato", 1350)]
-    A.insertar_registros(con, pd.DataFrame(filas))
-    ss["corte"] = _ultimo_dato_real()
-    A.registrar(con, ss["usuario"], ss["rol"], "Escenario", "Normal: medición simulada de la laguna dentro de rango")
-    ss["msg"] = ("Escenario normal cargado: 3 mediciones simuladas de la laguna (15/10/2022) dentro de su rango "
-                 "histórico. Resultado esperado: ninguna alerta nueva.")
-
-
-def escenario_anomalo():
-    A.borrar_simulados(con)
-    ss["corte"] = CORTE_ANOMALO
-    A.registrar(con, ss["usuario"], ss["rol"], "Escenario", "Anómalo real: línea base hasta 28/02/2022")
-    ss["msg"] = ("Escenario anómalo con datos reales: la línea base usa solo los datos hasta el 28/02/2022 y se "
-                 "evalúan las mediciones posteriores. El caso más claro es el Pozo 8/A: sulfato y conductividad "
-                 "suben juntos desde abril de 2022.")
-
-
-def escenario_superacion():
-    A.borrar_simulados(con)
-    A.insertar_registros(con, pd.DataFrame([_simulado("ET-0F", "Sulfato", 300.0)]))
-    ss["corte"] = _ultimo_dato_real()
-    A.registrar(con, ss["usuario"], ss["rol"], "Escenario", "Superación simulada: sulfato 300 mg/L en ET-0F")
-    ss["msg"] = ("Superación simulada: se agregó un sulfato de 300 mg/L en ET-0F (dato SIMULADO). Resultado "
-                 "esperado: alerta roja de posible superación normativa y la fila T3 de la matriz sube a M3.")
-
-
-def escenario_limpiar():
-    n = A.borrar_simulados(con)
-    ss["corte"] = _ultimo_dato_real()
-    A.registrar(con, ss["usuario"], ss["rol"], "Escenario", f"Limpieza: {n} registros simulados eliminados")
-    ss["msg"] = f"Se eliminaron {n} registros simulados y la línea base volvió a todo el período real."
-
-
-def reiniciar_todo():
-    if not ss.get("confirmar_reinicio") or ss["rol"] != "Administrador":
-        return
-    A.reiniciar(con)
-    A.registrar(con, ss["usuario"], ss["rol"], "Reinicio de base",
-                "Base reiniciada con los datos reales; se borraron las alertas y la bitácora anteriores")
-    ss["corte"] = _ultimo_dato_real()
-    ss["confirmar_reinicio"] = False   # la casilla se desmarca: otro reinicio exige confirmar de nuevo
-    ss["msg"] = "Base reiniciada con los datos reales."
-
-
 def corregir_valor(id_registro: int):
     """Callback del botón Corregir: toma el nuevo valor y el motivo del estado de los widgets."""
     nv = ss.get(f"corr_nv_{id_registro}")
@@ -170,12 +112,58 @@ def restablecer_puntajes():
         del ss[_k]
 
 
+@st.dialog("Instrucciones de uso", width="large")
+def instrucciones():
+    st.markdown(f"""
+La plataforma hace el **seguimiento y control** de las variables ambientales del tranque de relaves El Torito
+(faena El Soldado, Nogales): **pH, conductividad eléctrica y sulfato** en cuatro puntos de monitoreo, y calcula la
+**matriz de impactos ambientales** con los datos ingresados.
+
+#### 1. Antes de empezar
+- En la barra lateral escriba su **usuario** y elija su **rol**. Cada acción queda en la bitácora con ese nombre.
+- **Línea base con datos hasta**: fecha hasta la que se calcula el rango histórico de cada punto; las mediciones
+  posteriores se comparan contra ese rango.
+- **Margen de tolerancia**: amplía el rango histórico en ese porcentaje para no alertar por variaciones pequeñas.
+
+#### 2. Ingresar datos (pestaña *Datos de ingreso*)
+- **Archivos**: uno o varios CSV o Excel a la vez, con las columnas `fecha, punto, parametro, valor, unidad`
+  (opcionales: `calificador, grupo, fuente`). Puntos: {", ".join(R.PUNTOS)}. Descargue la plantilla para ver el
+  formato. Se aceptan la coma decimal y las fechas dd/mm/aaaa. Antes de guardar se muestra qué registros son
+  válidos y por qué se rechaza el resto.
+- **Campaña**: elija punto, fecha y hora, y anote en la tabla los valores medidos. La unidad se asigna sola.
+- **Corregir un valor**: busque el registro, revise su ficha e indique el nuevo valor y el motivo.
+
+#### 3. Revisar resultados
+- **Dashboard**: evolución por punto y parámetro, con el rango histórico y el límite de 250 mg/L de sulfato en ET-0F.
+- **Calidad de datos (K1)**: registros válidos, inválidos y anómalos, y meses sin mediciones.
+- **Alertas**: 🟡 *Revisión* (fuera del rango histórico; **no es incumplimiento**) · 🔴 *Posible superación
+  normativa* (sulfato > 250 mg/L en ET-0F, RCA N.º 02/2020) · ⚪ *Calidad del dato*. Cada alerta sigue el ciclo
+  Abierta → Revisada → Acción registrada → Cerrada (con verificación).
+- **Matriz ambiental**: P = M + E + D. La magnitud M de T1–T4 y de la plataforma se calcula con los datos; incluye
+  criterio de significancia y prueba de sensibilidad (P' = 2M + E + D).
+- **Indicadores** (K1–K19) e **Informe de salida** (Excel y HTML imprimible a PDF).
+
+#### 4. Roles
+| Rol | Puede |
+|---|---|
+| Operador | Cargar archivos, ingresar campañas y corregir datos |
+| Encargado ambiental | Revisar, registrar acciones y cerrar alertas |
+| Administrador | Todo lo anterior |
+
+**Modo oscuro**: menú ⋮ (arriba a la derecha) → *Settings* → *Light*, *Dark* o *System*.
+""")
+    st.caption("Alcance: datos históricos reales del seguimiento ambiental (marzo 2021 – septiembre 2022). La "
+               "plataforma apoya el seguimiento, pero no evalúa oficialmente el cumplimiento normativo.")
+
+
 # ---------------------------------------------------------------------------
 # Barra lateral
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### 💧 Monitoreo El Torito")
     st.caption("Prototipo académico · Ingeniería Ambiental UTEM · Grupo 1")
+    if st.button("📖 Instrucciones de uso", width="stretch"):
+        instrucciones()
     st.text_input("Usuario", key="usuario")
     st.selectbox("Rol", ["Operador", "Encargado ambiental", "Administrador"], key="rol")
     st.divider()
@@ -229,7 +217,6 @@ def estilo_matriz(df):
 
 
 def tabla_kpi():
-    s = R.serie_clave(dv)
     fuera = vigentes[vigentes["tipo"] == "Revisión"].groupby("parametro").size()
     filas = [
         ("K1", "A", "Porcentaje de datos válidos", fmt(R.k1(dv), 1, " %"), "≥ 99 %", "Calculado"),
@@ -259,7 +246,7 @@ st.title("Monitoreo ambiental · Tranque El Torito")
 st.caption(f"Usuario: {ss['usuario']} · Rol: {ss['rol']} · Línea base hasta {pd.Timestamp(ss['corte']):%d/%m/%Y} "
            f"· Margen {ss['margen']} %")
 if ss.get("msg"):
-    # st.toast no ocupa lugar antes de las pestañas: así no se recrean ni saltan a "Instrucciones"
+    # st.toast no ocupa lugar antes de las pestañas: así no se recrean ni saltan a la primera
     st.toast(ss.pop("msg"))
 
 c1, c2, c3, c4, c5, c6 = st.columns(6)
@@ -272,72 +259,13 @@ c4.metric("Superación normativa", int((vigentes["tipo"] == "Posible superación
 c5.metric("K2 respuesta", fmt(k2, 2, " h"))
 c6.metric("K3 cerradas", fmt(k3, 1, " %"))
 
-tabs = st.tabs(["📘 Instrucciones", "📥 Datos de ingreso", "📈 Dashboard", "🧪 Calidad de datos",
-                "🚨 Alertas", "🧮 Matriz ambiental", "📊 Indicadores", "🎬 Demo", "📄 Informe de salida"])
-
-# ---------------------------------------------------------------------------
-# 0. Instrucciones
-# ---------------------------------------------------------------------------
-with tabs[0]:
-    st.subheader("Cómo usar el prototipo")
-    st.markdown(f"""
-Este prototipo hace el **seguimiento y control** de las variables ambientales propuestas en el informe del
-tranque de relaves El Torito (faena El Soldado, Nogales): **pH, conductividad eléctrica y sulfato** en cuatro
-puntos de monitoreo, y calcula la **matriz de impactos ambientales** con los datos ingresados.
-
-**1. Variables de ingreso** (pestaña *Datos de ingreso*)
-- *Datos de calidad de agua*: archivo CSV o Excel con las columnas `fecha, punto, parametro, valor, unidad`
-  (y opcionales `calificador, grupo, fuente, simulado`). Puntos: {", ".join(R.PUNTOS)}.
-  Parámetros: `pH`, `Conductividad` (µS/cm), `Sulfato` (mg/L) u otros con su nombre original. Se puede
-  descargar una plantilla y **cargar varios archivos a la vez** (CSV y Excel mezclados).
-- *Ingreso de campaña*: se eligen una vez el punto, la fecha y la hora, y se anotan en una tabla los valores
-  de todos los parámetros medidos (pH, conductividad, temperatura, sulfato u otros de la base). La unidad y
-  el grupo se asignan solos. Se acepta la coma decimal.
-- *Corregir un valor*: se elige el registro por su ID, buscándolo por punto y parámetro o seleccionando su
-  fila en la tabla; se ve su ficha antes de corregir y el cambio queda en la bitácora con su motivo.
-- *Variables de la plataforma* (pestaña *Matriz ambiental*): n.º de notebooks, potencias, horas de uso y
-  vCPU del servidor. Con ellas se calcula el consumo eléctrico (Ecuación 1 del informe).
-- La aplicación ya trae cargados los **1.869 registros reales** de los cuatro puntos (planillas SMA,
-  marzo 2021 – septiembre 2022).
-
-**2. Cálculos que hace**
-- *Validación (K1)*: marca como inválidos las copias repetidas, las unidades atípicas, el pH fuera de 0–14 y
-  las concentraciones negativas. Un valor anómalo no se descarta: se marca para revisión.
-- *Línea base y alertas*: calcula el rango histórico (mínimo–máximo) de cada punto con los datos hasta la
-  fecha elegida en la barra lateral y evalúa las mediciones posteriores.
-  - 🟡 **Revisión**: valor fuera del rango histórico (más el margen). **No es un incumplimiento.**
-  - 🔴 **Posible superación normativa**: sulfato > 250 mg/L en ET-0F, único límite aplicable (RCA N.º 02/2020).
-  - ⚪ **Calidad del dato**: registro inválido o anómalo.
-- *Matriz ambiental*: P = M + E + D (1 a 3 cada uno). La magnitud M de T1–T4 y de las filas de la plataforma
-  **se calcula con los datos de ingreso**; el resto proviene de la RCA. Incluye criterio de significancia
-  y prueba de sensibilidad (P' = 2M + E + D).
-- *Indicadores*: K1 a K13 calculados o propuestos, y K14–K19 de seguimiento del titular.
-
-**3. Resultados**: *Dashboard* (gráficos que se actualizan al cambiar los datos), *Alertas* (ciclo con
-responsable, acción y cierre), *Matriz ambiental* e *Indicadores*.
-
-**4. Informe de salida**: en la pestaña *Informe de salida* se descarga un **Excel** con todas las tablas y un
-**informe HTML** (se puede imprimir como PDF).
-
-**5. Demo**: la pestaña *Demo* carga tres escenarios: normal, anómalo con datos reales y superación simulada.
-
-**Dashboard**: pH, conductividad y sulfato (los que generan alertas) con su rango histórico y el límite de
-250 mg/L; además, cualquier otro parámetro de la base *solo para consulta* (▽ = bajo el límite de detección).
-
-**Modo oscuro**: menú ⋮ (arriba a la derecha) → *Settings* → *Light*, *Dark* o *System*.
-
-**Roles**: *Operador* carga, ingresa campañas y corrige datos; *Encargado ambiental* revisa y cierra alertas
-(no ve los formularios de carga ni de corrección); *Administrador* puede todo y además reiniciar la base
-(con confirmación). Cada acción queda en la **bitácora**.
-""")
-    st.warning("Alcance: datos históricos reales del seguimiento ambiental; no describen el estado actual del "
-               "tranque. Los registros simulados de la demo quedan marcados como tales. La plataforma apoya el "
-               "seguimiento, pero no evalúa oficialmente el cumplimiento normativo.")
+tabs = st.tabs(["📥 Datos de ingreso", "📈 Dashboard", "🧪 Calidad de datos", "🚨 Alertas",
+                "🧮 Matriz ambiental", "📊 Indicadores", "📄 Informe de salida"])
 
 # ---------------------------------------------------------------------------
 # 1. Datos de ingreso
 # ---------------------------------------------------------------------------
-with tabs[1]:
+with tabs[0]:
     st.subheader("Datos de calidad de agua")
     puede_cargar = ss["rol"] in ("Operador", "Administrador")
     if not puede_cargar:
@@ -350,9 +278,9 @@ with tabs[1]:
             st.markdown("**Cargar archivos (CSV o Excel, uno o varios a la vez)**")
             plantilla = pd.DataFrame([
                 {"fecha": "2022-10-20 09:00", "punto": "ET-0F", "parametro": "Sulfato", "valor": 120, "unidad": "mg/L",
-                 "calificador": "Igual", "fuente": "Campaña octubre", "simulado": 1},
+                 "calificador": "Igual", "fuente": "Campaña octubre"},
                 {"fecha": "2022-10-20 09:00", "punto": "Pozo 8/A", "parametro": "pH", "valor": 7.5, "unidad": "unidad pH",
-                 "calificador": "Igual", "fuente": "Campaña octubre", "simulado": 1},
+                 "calificador": "Igual", "fuente": "Campaña octubre"},
             ])
             st.download_button("Descargar plantilla CSV", plantilla.to_csv(index=False).encode("utf-8"),
                                "plantilla_carga.csv", "text/csv")
@@ -388,9 +316,9 @@ with tabs[1]:
             catalogo = R.catalogo_parametros(registros)
             c1, c2 = st.columns(2)
             punto_c = c1.selectbox("Punto", R.PUNTOS, key="camp_punto")
-            sim_c = c2.checkbox("Marcar como dato simulado", value=True, key="camp_sim")
+            sim_c = c2.checkbox("Marcar como dato simulado", value=False, key="camp_sim")
             c3, c4 = st.columns(2)
-            fecha_c = c3.date_input("Fecha", value=date(2022, 10, 15), key="camp_fecha")
+            fecha_c = c3.date_input("Fecha", value=date.today(), key="camp_fecha")
             hora_c = c4.time_input("Hora", value=time(10, 0), step=300, key="camp_hora")
             inicial = pd.DataFrame({"Parámetro": ["pH", "Conductividad", "Temperatura"], "Valor": ["", "", ""]})
             tabla = st.data_editor(
@@ -510,7 +438,7 @@ with tabs[1]:
 # ---------------------------------------------------------------------------
 # 2. Dashboard
 # ---------------------------------------------------------------------------
-with tabs[2]:
+with tabs[1]:
     st.subheader("Evolución de las variables")
     d1, d2, d3 = st.columns([2, 1, 1])
     puntos_sel = d1.multiselect("Puntos", R.PUNTOS, default=R.PUNTOS, key="dash_puntos")
@@ -601,7 +529,7 @@ with tabs[2]:
 # ---------------------------------------------------------------------------
 # 3. Calidad de datos
 # ---------------------------------------------------------------------------
-with tabs[3]:
+with tabs[2]:
     st.subheader("Calidad de los datos (K1)")
     q1, q2 = st.columns([1, 2])
     with q1:
@@ -626,7 +554,7 @@ with tabs[3]:
 # ---------------------------------------------------------------------------
 # 4. Alertas
 # ---------------------------------------------------------------------------
-with tabs[4]:
+with tabs[3]:
     st.subheader("Alertas y su ciclo: emisión → revisión → acción → cierre")
     st.markdown("🟡 **Revisión**: fuera del rango histórico, no es incumplimiento · "
                 "🔴 **Posible superación normativa**: sulfato > 250 mg/L en ET-0F, requiere verificar vigencia del "
@@ -691,7 +619,7 @@ with tabs[4]:
 # ---------------------------------------------------------------------------
 # 5. Matriz ambiental
 # ---------------------------------------------------------------------------
-with tabs[5]:
+with tabs[4]:
     st.subheader("Matriz de impactos calculada con los datos de ingreso")
     st.markdown("P = M + E + D, cada criterio de 1 a 3 · Prioridad: baja 3–4, media 5–6, alta 7–9 · "
                 "**Significativo**: M ≥ 2 y P ≥ 7, o declarado significativo por la RCA N.º 02/2020 · "
@@ -759,7 +687,7 @@ with tabs[5]:
 # ---------------------------------------------------------------------------
 # 6. Indicadores
 # ---------------------------------------------------------------------------
-with tabs[6]:
+with tabs[5]:
     st.subheader("Indicadores (KPI)")
     kpi = tabla_kpi()
     st.dataframe(kpi, width="stretch", hide_index=True)
@@ -767,41 +695,9 @@ with tabs[6]:
     st.dataframe(base, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------------------
-# 7. Demo
+# 7. Informe de salida
 # ---------------------------------------------------------------------------
-with tabs[7]:
-    st.subheader("Escenarios de demostración")
-    st.markdown("Cada escenario reemplaza los datos simulados anteriores. Los datos reales no se modifican.")
-    e1, e2, e3, e4 = st.columns(4)
-    e1.button("1 · Escenario normal", on_click=escenario_normal, width="stretch")
-    e2.button("2 · Anómalo (datos reales)", on_click=escenario_anomalo, width="stretch")
-    e3.button("3 · Superación simulada", on_click=escenario_superacion, width="stretch")
-    e4.button("Limpiar escenarios", on_click=escenario_limpiar, width="stretch")
-    st.markdown("""
-| Escenario | Qué hace | Resultado esperado |
-|---|---|---|
-| **1 · Normal** | Agrega mediciones simuladas de la laguna dentro de su rango (pH 7,6; 2.900 µS/cm; 1.350 mg/L) | Ninguna alerta nueva |
-| **2 · Anómalo real** | Calcula la línea base solo hasta el 28/02/2022 y evalúa los datos reales posteriores | Alertas 🟡 de revisión; la más clara: Pozo 8/A, sulfato y conductividad suben juntos desde abril de 2022 |
-| **3 · Superación simulada** | Agrega un sulfato **simulado** de 300 mg/L en ET-0F | Alerta 🔴 de posible superación normativa; en la matriz, T3 y T4 pasan a M3 |
-
-**Guion sugerido**: (1) mostrar la carga y K1; (2) escenario 1 → sin alertas; (3) escenario 2 → dashboard del
-Pozo 8/A y gestionar una alerta hasta cerrarla (K2 y K3 cambian); (4) escenario 3 → alerta roja y matriz
-recalculada; (5) descargar el informe de salida.
-""")
-    st.markdown(f"**Estado actual**: línea base hasta {pd.Timestamp(ss['corte']):%d/%m/%Y} · "
-                f"{int(registros['simulado'].sum())} registros simulados · {len(vigentes)} alertas vigentes")
-    if ss["rol"] == "Administrador":
-        with st.container(border=True):
-            st.markdown("**Reiniciar base completa**: borra los datos agregados, las alertas y la bitácora, y "
-                        "vuelve a cargar los 1.869 registros reales.")
-            st.checkbox("Confirmo que quiero borrar todo", key="confirmar_reinicio")
-            st.button("⚠️ Reiniciar base completa (borra alertas y bitácora)", on_click=reiniciar_todo,
-                      disabled=not ss.get("confirmar_reinicio"))
-
-# ---------------------------------------------------------------------------
-# 8. Informe de salida
-# ---------------------------------------------------------------------------
-with tabs[8]:
+with tabs[6]:
     st.subheader("Informe de salida")
     kpi = tabla_kpi()
     resumen = {
