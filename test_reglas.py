@@ -732,3 +732,148 @@ def test_pie_del_sitio_sin_seccion_ni_grupo():
     assert "Universidad Tecnológica Metropolitana (UTEM)" in pie and "Facultad de Ingeniería" in pie
     assert "Sección" not in pie and "Grupo" not in pie
     assert "Carolina Parodi" in pie and "2026" in pie
+
+
+# ---------------------------------------------------------------------------
+# Gráficos del Dashboard: preparación de datos (reglas.py, sin Streamlit)
+# ---------------------------------------------------------------------------
+def _dv(filas):
+    return R.validar(R.normalizar(pd.DataFrame(filas)))
+
+
+def _med(fecha, punto, param, valor, simulado=0):
+    unidad = R.UNIDAD_CLAVE[param]
+    return {"fecha": fecha, "punto": punto, "parametro": param, "valor": valor, "unidad": unidad,
+            "calificador": "Igual", "grupo": "Parámetros de terreno" if param != "Sulfato" else "Aniones",
+            "fuente": "Prueba", "simulado": simulado}
+
+
+def test_fmt_capacidad_muestra_los_decimales_necesarios():
+    assert R.fmt_capacidad(0.26) == "0,26"
+    assert R.fmt_capacidad(0.25) == "0,25"
+    assert R.fmt_capacidad(500) == "500"
+    assert R.fmt_capacidad(1500) == "1.500"
+    assert R.fmt_capacidad(2.5) == "2,5"
+
+
+def test_pares_mismo_punto_y_dia_con_promedio_diario():
+    dv = _dv([_med("2022-01-10 09:00", "Pozo 8/A", "Sulfato", 100), _med("2022-01-10 15:00", "Pozo 8/A", "Sulfato", 200),
+              _med("2022-01-10 10:00", "Pozo 8/A", "Conductividad", 1000),
+              _med("2022-02-10", "Pozo 8/A", "Sulfato", 300),                        # sin conductividad: no se empareja
+              _med("2022-01-10", "ET-0F", "Conductividad", 500, simulado=1), _med("2022-01-10", "ET-0F", "Sulfato", 50)])
+    p = R.pares_sulfato_conductividad(dv)
+    assert len(p) == 2
+    pozo = p[p["punto"] == "Pozo 8/A"].iloc[0]
+    assert pozo["sulfato"] == 150 and pozo["conductividad"] == 1000 and pozo["simulado"] == 0
+    assert p[p["punto"] == "ET-0F"].iloc[0]["simulado"] == 1          # basta una medición simulada en el par
+    assert list(R.pares_sulfato_conductividad(dv, ["ET-0F"])["punto"]) == ["ET-0F"]   # respeta el filtro
+
+
+def test_correlacion_caso_conocido():
+    # conductividad = 10·sulfato + 5 -> r = 1 exacto; en el otro punto, relación inversa perfecta -> r = -1
+    filas = []
+    for i, s in enumerate([100, 200, 300, 400]):
+        f = f"2022-0{i + 1}-15"
+        filas += [_med(f, "Pozo 8/A", "Sulfato", s), _med(f, "Pozo 8/A", "Conductividad", 10 * s + 5)]
+        filas += [_med(f, "Dren AO-1", "Sulfato", s), _med(f, "Dren AO-1", "Conductividad", 5000 - s)]
+    c = R.correlacion_por_punto(R.pares_sulfato_conductividad(_dv(filas))).set_index("punto")
+    assert c.loc["Pozo 8/A", "r"] == pytest.approx(1.0)
+    assert c.loc["Pozo 8/A", "pendiente"] == pytest.approx(10.0)
+    assert c.loc["Pozo 8/A", "intercepto"] == pytest.approx(5.0)
+    assert c.loc["Dren AO-1", "r"] == pytest.approx(-1.0)
+    # caso conocido no trivial: x = 1..5, y = 2, 4, 5, 4, 5 -> r = 0,7746
+    pares = pd.DataFrame({"punto": "ET-0F", "dia": pd.date_range("2022-01-01", periods=5),
+                          "sulfato": [1, 2, 3, 4, 5], "conductividad": [2, 4, 5, 4, 5], "simulado": 0})
+    assert R.correlacion_por_punto(pares).iloc[0]["r"] == pytest.approx(0.774597, abs=1e-6)
+    assert R.texto_correlacion(0.7746) == "fuerte, positiva"
+
+
+def test_correlacion_con_pocos_pares_queda_vacia_y_separa_reales():
+    pares = pd.DataFrame({"punto": "ET-0F", "dia": pd.date_range("2022-01-01", periods=4),
+                          "sulfato": [1, 2, 3, 4], "conductividad": [1, 2, 3, 40], "simulado": [0, 0, 1, 1]})
+    c = R.correlacion_por_punto(pares).iloc[0]
+    assert c["n"] == 4 and c["n_reales"] == 2
+    assert not pd.isna(c["r"]) and pd.isna(c["r_reales"])        # 2 pares reales < 3
+    assert R.texto_correlacion(float("nan")) == "sin datos suficientes"
+
+
+def test_correlacion_base_real_pozo(base):
+    c = R.correlacion_por_punto(R.pares_sulfato_conductividad(base)).set_index("punto")
+    assert set(c.index) <= set(R.PUNTOS) and c.loc["Pozo 8/A", "n"] >= 3
+    assert -1 <= c.loc["Pozo 8/A", "r"] <= 1
+
+
+def test_datos_cajas_separa_hasta_el_corte_y_posteriores():
+    dv = _dv([_med("2022-09-01", "ET-0F", "Sulfato", 100), _med("2022-09-27 18:00", "ET-0F", "Sulfato", 110),
+              _med("2022-09-20", "ET-0F", "Sulfato", 999, simulado=1),           # simulado antes del corte: fuera
+              _med("2022-10-05", "ET-0F", "Sulfato", 300, simulado=1), _med("2022-10-06", "ET-0F", "Sulfato", 120),
+              _med("2022-10-05", "ET-0F", "pH", 7)])
+    c = R.datos_cajas(dv, "Sulfato", "2022-09-27")
+    assert list(c["valor"]) == [100, 110, 300, 120]
+    assert list(c["periodo"]) == [R.PERIODO_BASE] * 2 + [R.PERIODO_POSTERIOR] * 2
+    r = R.resumen_cajas(c)
+    assert r.iloc[0]["periodo"] == R.PERIODO_BASE and r.iloc[0]["mediana"] == 105
+    assert R.datos_cajas(dv, "Sulfato", "2022-09-27", ["Pozo 8/A"]).empty
+
+
+def test_conteo_mensual_incluye_meses_vacios():
+    dv = _dv([_med("2022-01-10", "ET-0F", "pH", 7), _med("2022-01-10", "ET-0F", "Sulfato", 100),
+              _med("2022-01-20", "Pozo 8/A", "Conductividad", 900),
+              _med("2022-04-03", "ET-0F", "pH", 7.1),
+              _med("2022-04-03", "ET-0F", "pH", -3)])                          # inválido: no se cuenta
+    c = R.conteo_mensual(dv, ["ET-0F", "Pozo 8/A"])
+    assert len(c) == 4 * 2                                                     # ene–abr × 2 puntos
+    et = c[c["punto"] == "ET-0F"].set_index("mes")
+    assert list(et["total"]) == [2, 0, 0, 1]                                   # feb y mar vacíos
+    assert et.loc[pd.Timestamp("2022-01-01"), "Sulfato"] == 1
+    m = R.matriz_conteo(c)
+    assert list(m.index) == ["Pozo 8/A", "ET-0F"] and m.shape == (2, 4)
+    assert (m.loc["Pozo 8/A"] == [1, 0, 0, 0]).all()
+    d = R.detalle_conteo(c)                                                    # [punto][mes] -> [pH, Cond., Sulfato]
+    assert d[0][0] == [0, 1, 0] and d[1][0] == [1, 0, 1] and d[1][3] == [1, 0, 0]
+    assert R.conteo_mensual(dv, []).empty
+
+
+def test_conteo_mensual_base_real_tiene_meses_sin_datos(base):
+    c = R.conteo_mensual(base)
+    assert set(c["punto"]) == set(R.PUNTOS)
+    assert c["total"].sum() == int((base["valido"] & base["clave"].notna()).sum())
+    assert (c["total"] == 0).any()
+
+
+def test_indicador_limite_et0f_con_distintos_cortes():
+    dv = _dv([_med("2022-01-10", "ET-0F", "Sulfato", 240), _med("2022-03-10", "ET-0F", "Sulfato", 210),
+              _med("2022-05-10", "Pozo 8/A", "Sulfato", 1500)])
+    g = R.indicador_limite_et0f(dv, 250)                                       # usa el ÚLTIMO dato de ET-0F
+    assert g["valor"] == 210 and g["pct"] == pytest.approx(84.0) and g["banda"] == "Amarillo"
+    assert g["fecha"] == pd.Timestamp("2022-03-10")
+    assert R.indicador_limite_et0f(dv, 250, 0.9, 1.0)["banda"] == "Verde"      # cortes cambiados en la config.
+    assert R.indicador_limite_et0f(dv, 250, 0.5, 0.8)["banda"] == "Rojo"
+    assert R.indicador_limite_et0f(dv, 200)["pct"] == pytest.approx(105.0)     # límite oficial distinto
+    assert R.indicador_limite_et0f(dv, 262.5)["banda"] == "Verde"             # 80 % exacto = M1 de la matriz
+    assert R.indicador_limite_et0f(_dv([_med("2022-01-10", "Pozo 8/A", "Sulfato", 1)]), 250) is None
+
+
+def test_alertas_por_mes_y_estado():
+    vacia = R.alertas_por_mes(pd.DataFrame(columns=["emitida", "tipo", "estado"]))
+    assert vacia.empty and list(vacia.columns) == ["mes", "emitidas", "cerradas"]
+    assert R.alertas_por_mes(None).empty
+    assert list(R.estado_alertas(pd.DataFrame())["alertas"]) == [0, 0, 0, 0]
+    a = pd.DataFrame({"emitida": ["2023-01-05 10:00", "2023-01-20 10:00", "2023-03-02 10:00", "2023-03-02 11:00"],
+                      "tipo": ["Revisión", "Posible superación normativa", "Revisión", "Calidad del dato"],
+                      "estado": ["Cerrada", "Abierta", "Revisada", "Cerrada"]})
+    m = R.alertas_por_mes(a).set_index("mes")
+    assert len(m) == 3 and m.loc[pd.Timestamp("2023-02-01"), "emitidas"] == 0   # febrero sin alertas
+    assert list(m.columns[:3]) == ["Posible superación normativa", "Revisión", "Calidad del dato"]
+    assert m.loc[pd.Timestamp("2023-01-01"), "emitidas"] == 2 and m.loc[pd.Timestamp("2023-01-01"), "cerradas"] == 1
+    assert m.loc[pd.Timestamp("2023-03-01"), "Revisión"] == 1 and m.loc[pd.Timestamp("2023-03-01"), "cerradas"] == 1
+    e = R.estado_alertas(a).set_index("estado")["alertas"]
+    assert list(e.index) == R.ESTADOS and e["Cerrada"] == 2 and e["Acción registrada"] == 0
+
+
+def test_puntos_recta_de_tendencia():
+    xs, ys = R.puntos_recta(2.0, 1.0, 1.0, 10.0, n=10)
+    assert xs[0] == 1 and xs[-1] == 10 and ys[0] == 3 and ys[-1] == 21
+    xs, ys = R.puntos_recta(1.0, -5.0, 1.0, 100.0, log=True)       # y <= 0 no existe en escala log
+    assert (ys > 0).all() and xs[-1] == pytest.approx(100)
+    assert len(R.puntos_recta(float("nan"), 1.0, 1.0, 2.0)[0]) == 0

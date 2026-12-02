@@ -1245,3 +1245,214 @@ def alerta_capacidad(mb_usados: float, capacidad_mb: float, alerta_pct: float, c
     return pd.DataFrame([{"id": ida, "tipo": TIPO_CAPACIDAD, "punto": "Base de datos", "parametro": "Uso de la base",
                           "fecha": momento, "valor": float(pct), "criterio": criterio, "simulado": 0,
                           "rango_min": lo, "rango_max": hi, "unidad": "%"}], columns=columnas)
+
+
+# ---------------------------------------------------------------------------
+# 8. Dashboard: preparación de datos de los gráficos (app.py solo dibuja)
+# ---------------------------------------------------------------------------
+def fmt_capacidad(mb: float) -> str:
+    """Capacidad en MB con los decimales necesarios: 500 -> "500"; 0.26 -> "0,26"; 1.5 -> "1,5"."""
+    return fmt_num(mb)
+
+
+def pares_sulfato_conductividad(dv: pd.DataFrame, puntos=None) -> pd.DataFrame:
+    """Sulfato y conductividad del mismo punto y el mismo día (mediciones válidas de serie_clave).
+
+    Si en un día hay más de una medición de un parámetro, se usa el promedio del día. simulado = 1 si alguna de
+    las mediciones del par es simulada. Columnas: punto, dia, sulfato, conductividad, simulado.
+    """
+    columnas = ["punto", "dia", "sulfato", "conductividad", "simulado"]
+    s = serie_clave(dv)
+    s = s[s["clave"].isin(["Sulfato", "Conductividad"])]
+    if puntos is not None:
+        s = s[s["punto"].isin(puntos)]
+    if s.empty:
+        return pd.DataFrame(columns=columnas)
+    s = s.assign(dia=s["fecha"].dt.normalize(), simulado=s["simulado"].astype(int))
+    g = s.groupby(["punto", "dia", "clave"]).agg(valor=("valor", "mean"), simulado=("simulado", "max")).reset_index()
+    v = g.pivot_table(index=["punto", "dia"], columns="clave", values="valor").reset_index()
+    sim = g.groupby(["punto", "dia"])["simulado"].max().reset_index()
+    if not {"Sulfato", "Conductividad"} <= set(v.columns):
+        return pd.DataFrame(columns=columnas)
+    p = v.merge(sim, on=["punto", "dia"]).rename(columns={"Sulfato": "sulfato", "Conductividad": "conductividad"})
+    p = p.dropna(subset=["sulfato", "conductividad"])
+    return p[columnas].sort_values(["punto", "dia"]).reset_index(drop=True)
+
+
+MIN_PARES_CORRELACION = 3
+
+
+def correlacion_por_punto(pares: pd.DataFrame) -> pd.DataFrame:
+    """Coeficiente de correlación de Pearson (r) y recta de tendencia (conductividad = a + b · sulfato) por punto.
+
+    r usa todos los pares válidos (reales y simulados); 'r_reales' solo los reales. Con menos de
+    MIN_PARES_CORRELACION pares o sin variación, r queda vacío.
+    Columnas: punto, n, r, n_reales, r_reales, pendiente, intercepto.
+    """
+    def _r(g):
+        if len(g) < MIN_PARES_CORRELACION or g["sulfato"].nunique() < 2 or g["conductividad"].nunique() < 2:
+            return np.nan
+        return float(np.corrcoef(g["sulfato"], g["conductividad"])[0, 1])
+
+    filas = []
+    for p in [x for x in PUNTOS if x in set(pares["punto"])]:
+        g = pares[pares["punto"] == p]
+        reales = g[g["simulado"] == 0]
+        r = _r(g)
+        b, a = (np.polyfit(g["sulfato"], g["conductividad"], 1) if not _es_vacio(r) else (np.nan, np.nan))
+        filas.append({"punto": p, "n": len(g), "r": r, "n_reales": len(reales), "r_reales": _r(reales),
+                      "pendiente": float(b), "intercepto": float(a)})
+    return pd.DataFrame(filas, columns=["punto", "n", "r", "n_reales", "r_reales", "pendiente", "intercepto"])
+
+
+def texto_correlacion(r: float) -> str:
+    """Lectura del valor de r (fuerza y sentido), solo descriptiva."""
+    if _es_vacio(r):
+        return "sin datos suficientes"
+    a = abs(r)
+    fuerza = "muy débil" if a < 0.2 else "débil" if a < 0.4 else "moderada" if a < 0.6 else "fuerte" if a < 0.8 \
+        else "muy fuerte"
+    return f"{fuerza}, {'positiva' if r > 0 else 'negativa'}"
+
+
+def puntos_recta(pendiente: float, intercepto: float, xmin: float, xmax: float, log: bool = False, n: int = 30):
+    """Puntos (x, y) para dibujar la recta y = intercepto + pendiente · x entre xmin y xmax.
+
+    Con log=True los x se reparten en escala logarítmica (la recta se ve curva en ejes log, como corresponde) y se
+    descartan los y ≤ 0, que no existen en esa escala."""
+    if _es_vacio(pendiente) or _es_vacio(intercepto) or xmax <= xmin:
+        return np.array([]), np.array([])
+    xs = np.geomspace(xmin, xmax, n) if log and xmin > 0 else np.linspace(xmin, xmax, n)
+    ys = intercepto + pendiente * xs
+    if log:
+        xs, ys = xs[ys > 0], ys[ys > 0]
+    return xs, ys
+
+
+PERIODO_BASE = "Hasta el corte (reales)"
+PERIODO_POSTERIOR = "Posterior al corte"
+
+
+def datos_cajas(dv: pd.DataFrame, parametro: str, corte, puntos=None) -> pd.DataFrame:
+    """Mediciones válidas de un parámetro clave por punto, con su período respecto de la línea base.
+
+    'Hasta el corte (reales)': datos reales hasta la fecha de corte (los mismos de la línea base).
+    'Posterior al corte': mediciones después del corte (reales o simuladas). Los datos simulados anteriores al
+    corte no entran (tampoco entran a la línea base). Columnas: punto, fecha, valor, simulado, periodo.
+    """
+    s = serie_clave(dv)
+    s = s[s["clave"] == parametro]
+    if puntos is not None:
+        s = s[s["punto"].isin(puntos)]
+    fin = fin_del_dia(corte)
+    antes = (s["fecha"] < fin) & (s["simulado"] == 0)
+    despues = s["fecha"] >= fin
+    s = s.assign(periodo=np.where(antes, PERIODO_BASE, PERIODO_POSTERIOR))[antes | despues]
+    return s[["punto", "fecha", "valor", "simulado", "periodo"]].reset_index(drop=True)
+
+
+def resumen_cajas(cajas: pd.DataFrame) -> pd.DataFrame:
+    """Mediana y n por punto y período (para la tabla bajo el diagrama de cajas)."""
+    if cajas.empty:
+        return pd.DataFrame(columns=["punto", "periodo", "n", "mediana", "maximo"])
+    t = cajas.groupby(["punto", "periodo"])["valor"].agg(n="count", mediana="median", maximo="max").reset_index()
+    t["_o"] = t["punto"].map({p: i for i, p in enumerate(PUNTOS)})
+    t["_p"] = (t["periodo"] == PERIODO_POSTERIOR).astype(int)
+    return t.sort_values(["_o", "_p"]).drop(columns=["_o", "_p"]).reset_index(drop=True)
+
+
+def conteo_mensual(dv: pd.DataFrame, puntos=None) -> pd.DataFrame:
+    """Número de mediciones válidas de pH, conductividad y sulfato por mes y punto.
+
+    Incluye TODOS los meses entre la primera y la última medición (los meses sin datos quedan con 0) y todos los
+    puntos pedidos. Columnas: mes (primer día del mes), punto, pH, Conductividad, Sulfato, total.
+    """
+    puntos = list(PUNTOS) if puntos is None else [p for p in PUNTOS if p in puntos]
+    columnas = ["mes", "punto"] + CLAVES + ["total"]
+    s = dv[dv["valido"] & dv["clave"].notna() & dv["punto"].isin(puntos) & dv["fecha"].notna()]
+    if s.empty or not puntos:
+        return pd.DataFrame(columns=columnas)
+    s = s.assign(mes=s["fecha"].dt.to_period("M"))
+    meses = pd.period_range(s["mes"].min(), s["mes"].max(), freq="M")
+    idx = pd.MultiIndex.from_product([meses, puntos], names=["mes", "punto"])
+    t = s.groupby(["mes", "punto", "clave"]).size().unstack("clave").reindex(idx).fillna(0)
+    for c in CLAVES:
+        if c not in t.columns:
+            t[c] = 0
+    t = t[CLAVES].astype(int).reset_index()
+    t["total"] = t[CLAVES].sum(axis=1)
+    t["mes"] = t["mes"].dt.to_timestamp()
+    return t[columnas]
+
+
+def matriz_conteo(conteo: pd.DataFrame, columna: str = "total") -> pd.DataFrame:
+    """Tabla punto × mes con el número de mediciones de 'columna' (total, pH, Conductividad o Sulfato)."""
+    if conteo.empty:
+        return pd.DataFrame()
+    m = conteo.pivot(index="punto", columns="mes", values=columna)
+    return m.reindex([p for p in PUNTOS if p in m.index])
+
+
+def detalle_conteo(conteo: pd.DataFrame) -> list:
+    """[punto][mes] -> [n pH, n Conductividad, n Sulfato], alineado con matriz_conteo (texto de ayuda del mapa)."""
+    if conteo.empty:
+        return []
+    return np.dstack([matriz_conteo(conteo, c).values for c in CLAVES]).astype(int).tolist()
+
+
+BANDAS_LIMITE = {"Verde": "#2E9E6B", "Amarillo": "#E0A800", "Rojo": "#C0392B"}
+
+
+def indicador_limite_et0f(dv: pd.DataFrame, limite: float, corte_verde: float = UMBRALES["et0f_u1"],
+                          corte_rojo: float = UMBRALES["et0f_u2"]) -> dict | None:
+    """Último sulfato válido de ET-0F como % del límite oficial, con su banda.
+
+    Los cortes son los mismos de la fila T3/T4 de la matriz (razón sulfato / límite): por defecto 0,8 y 1,0.
+    Verde: ≤ corte_verde (M1); Amarillo: hasta corte_rojo (M2); Rojo: sobre corte_rojo (M3).
+    Devuelve None si no hay datos de sulfato en ET-0F.
+    """
+    s = serie_clave(dv)
+    s = s[(s["punto"] == "ET-0F") & (s["clave"] == "Sulfato")]
+    if s.empty or not limite or limite <= 0:
+        return None
+    u = s.iloc[-1]
+    pct = 100.0 * float(u["valor"]) / float(limite)
+    v_pct, r_pct = 100.0 * corte_verde, 100.0 * corte_rojo
+    banda = "Verde" if pct <= v_pct else ("Amarillo" if pct <= r_pct else "Rojo")
+    return {"valor": float(u["valor"]), "fecha": u["fecha"], "simulado": int(u["simulado"]), "pct": pct,
+            "banda": banda, "corte_verde_pct": v_pct, "corte_rojo_pct": r_pct, "limite": float(limite)}
+
+
+TIPOS_ALERTA = ["Posible superación normativa", "Revisión", "Calidad del dato", TIPO_CAPACIDAD]
+
+
+def alertas_por_mes(alertas: pd.DataFrame) -> pd.DataFrame:
+    """Alertas emitidas por mes de emisión, separadas por tipo, y cuántas de ellas están cerradas.
+
+    Columnas: mes (primer día del mes), una por tipo presente (en el orden de TIPOS_ALERTA), emitidas, cerradas.
+    Sin alertas devuelve una tabla vacía.
+    """
+    if alertas is None or alertas.empty:
+        return pd.DataFrame(columns=["mes", "emitidas", "cerradas"])
+    a = alertas.assign(mes=pd.to_datetime(alertas["emitida"], errors="coerce").dt.to_period("M"))
+    a = a[a["mes"].notna()]
+    if a.empty:
+        return pd.DataFrame(columns=["mes", "emitidas", "cerradas"])
+    t = a.groupby(["mes", "tipo"]).size().unstack("tipo", fill_value=0)
+    tipos = [x for x in TIPOS_ALERTA if x in t.columns] + [x for x in t.columns if x not in TIPOS_ALERTA]
+    meses = pd.period_range(a["mes"].min(), a["mes"].max(), freq="M")
+    t = t.reindex(meses, fill_value=0)[tipos]
+    t["emitidas"] = t[tipos].sum(axis=1)
+    t["cerradas"] = a[a["estado"] == "Cerrada"].groupby("mes").size().reindex(meses, fill_value=0)
+    t.index = t.index.to_timestamp()
+    t.index.name = "mes"
+    t.columns.name = None
+    return t.reset_index()
+
+
+def estado_alertas(alertas: pd.DataFrame) -> pd.DataFrame:
+    """Cantidad de alertas en cada estado del ciclo (Abierta, Revisada, Acción registrada, Cerrada)."""
+    if alertas is None or alertas.empty:
+        return pd.DataFrame({"estado": ESTADOS, "alertas": [0] * len(ESTADOS)})
+    n = alertas["estado"].value_counts()
+    return pd.DataFrame({"estado": ESTADOS, "alertas": [int(n.get(e, 0)) for e in ESTADOS]})
