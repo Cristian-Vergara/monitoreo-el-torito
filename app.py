@@ -295,8 +295,19 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 - Cada carga (archivo o campaña) queda registrada en la pestaña *Base de datos* con el tamaño antes y después.
 
 #### 3. Revisar resultados
-- **Dashboard**: evolución por punto y parámetro (cada punto con su color fijo), con el rango histórico y el límite
-  de sulfato en ET-0F. Botón para descargar el dashboard en HTML.
+- **Dashboard**: el filtro de **puntos** (arriba) se aplica a tres subpestañas; cada punto tiene su color fijo y cada
+  gráfico lleva como título la pregunta que responde y una nota de cómo leerlo. Solo se grafican datos válidos (X = simulado).
+  - *Evolución*: evolución por punto y parámetro, con el rango histórico y el límite de sulfato en ET-0F, y la tabla
+    de tendencias.
+  - *Comparación*: **¿Suben juntos el sulfato y la conductividad?** (dispersión por punto con su línea de tendencia y
+    el coeficiente r; correlación no implica causa) · **¿Qué punto está peor?** (cajas de pH, conductividad o sulfato
+    con los datos reales hasta el corte y las mediciones posteriores marcadas) · **¿Estamos muestreando lo que
+    deberíamos?** (mapa de calor mes × punto con el n.º de mediciones; los meses sin datos en rosado).
+  - *Gestión*: **¿Qué tan cerca está ET-0F del límite?** (medidor con el último sulfato como % del límite; verde,
+    amarillo y rojo con los cortes T3/T4 de la matriz) · **¿Estamos gestionando las alertas?** (alertas emitidas por
+    mes y tipo, cuántas están cerradas y el estado actual del ciclo).
+  - **⬇️ Descargar dashboard (HTML)**: un solo archivo con los KPIs y **todos** los gráficos de las tres
+    subpestañas, que se abre sin internet y se imprime a PDF (hoja horizontal) sin cortar los gráficos.
 - **Calidad de datos (K1)**: registros válidos, inválidos y anómalos, y meses sin mediciones.
 - **Alertas**: 🟡 *Revisión* (fuera del rango histórico; **no es incumplimiento**) · 🔴 *Posible superación
   normativa* (sulfato > {R.fmt_num(LIMITE)} mg/L en ET-0F, RCA N.º 02/2020) · ⚪ *Calidad del dato* · 🟣 *Capacidad
@@ -310,7 +321,7 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 - **Base de datos**: % de uso de la capacidad contratada (🟢 Estable < 70 %, 🟡 Alerta 70–90 %, 🔴 Crítico > 90 %),
   crecimiento por carga, proyección de llenado y registro de cada carga. Si el uso entra en Alerta o Crítico se
   emite una alerta «Capacidad de la base».
-- **Informe de salida** (Excel y HTML imprimible a PDF) y botón **Descargar dashboard (HTML)** en el Dashboard.
+- **Informe de salida** (Excel y HTML imprimible a PDF).
 
 #### 4. Roles
 | Rol | Puede |
@@ -554,7 +565,7 @@ KPIS = [
      "K3 = alertas cerradas con verificación / alertas emitidas × 100."),
     ("K4 · consumo local (kWh/año)", fmt(kwh, 1), f"{n_equipos} equipos activos",
      "Ecuación 1 por equipo: Σ cantidad · potencia (W) · horas/día · días/mes · 12 / 1000, solo equipos activos."),
-    ("Uso de la base", fmt(USO_PCT, 1, " %"), f"{NIVEL_USO} · {fmt(MB_USADOS, 2)} de {fmt(CAPACIDAD, 0)} MB",
+    ("Uso de la base", fmt(USO_PCT, 1, " %"), f"{NIVEL_USO} · {fmt(MB_USADOS, 2)} de {R.fmt_capacidad(CAPACIDAD)} MB",
      f"Tamaño de la base (page_count × page_size) / capacidad contratada. Estable < {R.fmt_num(cfg['cap_alerta_pct'])} %, "
      f"Alerta {R.fmt_num(cfg['cap_alerta_pct'])}–{R.fmt_num(cfg['cap_critico_pct'])} %, "
      f"Crítico > {R.fmt_num(cfg['cap_critico_pct'])} %."),
@@ -740,114 +751,378 @@ with tabs[0]:
                       disabled=fila.empty or iguales or not (motivo or "").strip())
 
 # ---------------------------------------------------------------------------
-# 2. Dashboard
+# 2. Dashboard: filtro de puntos arriba y tres subpestañas (Evolución, Comparación, Gestión).
+#    La preparación de los datos de cada gráfico está en reglas.py; aquí solo se dibuja.
 # ---------------------------------------------------------------------------
+COLOR_TIPO_ALERTA = {"Posible superación normativa": "#C0392B", "Revisión": "#E0A800",
+                     "Calidad del dato": "#7B8DA0", R.TIPO_CAPACIDAD: "#8E44AD"}
+COLOR_ESTADO = {"Abierta": "#C0392B", "Revisada": "#E0A800", "Acción registrada": "#2E86DE", "Cerrada": "#2E9E6B"}
+COLOR_SIN_DATOS = "#F4B6B0"     # meses sin mediciones (rosado): distinto de toda la escala azul
+
+
+def pregunta(titulo: str, nota: str):
+    """Título del gráfico (la pregunta que responde) y nota breve de cómo leerlo."""
+    st.markdown(f"#### {titulo}")
+    st.caption(nota)
+
+
 with tabs[1]:
-    st.subheader("Evolución de las variables")
-    d1, d2, d3 = st.columns([2, 1, 1])
-    puntos_sel = d1.multiselect("Puntos", R.PUNTOS, default=R.PUNTOS, key="dash_puntos")
-    otros = R.otros_parametros(dv)
-    opciones_param = R.CLAVES + ([SEPARADOR_OTROS] + otros if otros else [])
-    param_sel = d2.selectbox("Parámetro", opciones_param, index=2, key="dash_param",
-                             help="pH, Conductividad y Sulfato generan alertas. Los demás se muestran solo para consulta.")
-    log = d3.checkbox("Escala logarítmica", value=(param_sel == "Sulfato"))
-    serie = R.serie_clave(dv)
-    serie = serie[(serie["clave"] == param_sel) & (serie["punto"].isin(puntos_sel))].copy()
-    serie["origen"] = serie["simulado"].map({0: "Real", 1: "Simulado"})
-    archivo_png = nombre_archivo("dashboard", param_sel, "_".join(puntos_sel) if len(puntos_sel) < 4 else "4_puntos",
-                                 datetime.now().strftime("%Y%m%d"))
-    figuras_dash = []   # (título, figura, archivo) para el HTML descargable
-    if param_sel == SEPARADOR_OTROS:
-        st.info("Elija uno de los parámetros que aparecen debajo de este título en la lista.")
-    elif param_sel not in R.CLAVES:
-        # ---- Otros parámetros: solo visualización (sin bandas, límites ni alertas) ----
-        s_otro = R.serie_parametro(dv, param_sel, puntos_sel)
-        if s_otro.empty:
-            st.warning(f"No hay datos válidos de {param_sel} en los puntos elegidos.")
+    f_p, f_d = st.columns([3, 1], vertical_alignment="bottom")
+    puntos_sel = f_p.multiselect("Puntos (se aplica a las tres subpestañas)", R.PUNTOS, default=R.PUNTOS,
+                                 key="dash_puntos")
+    zona_descarga = f_d.container()   # el botón se llena al final, cuando ya están todos los gráficos
+    hoy = datetime.now().strftime("%Y%m%d")
+    sufijo_puntos = "_".join(puntos_sel) if len(puntos_sel) < 4 else "4_puntos"
+    secciones = {"Evolución": [], "Comparación": [], "Gestión": []}   # para el HTML descargable
+    sub = st.tabs(list(secciones))
+
+    # ======================= a) Evolución =======================
+    with sub[0]:
+        st.subheader("Evolución de las variables")
+        d2, d3 = st.columns([1, 1])
+        otros = R.otros_parametros(dv)
+        opciones_param = R.CLAVES + ([SEPARADOR_OTROS] + otros if otros else [])
+        param_sel = d2.selectbox("Parámetro", opciones_param, index=2, key="dash_param",
+                                 help="pH, Conductividad y Sulfato generan alertas. Los demás se muestran solo para consulta.")
+        log = d3.checkbox("Escala logarítmica", value=(param_sel == "Sulfato"))
+        serie = R.serie_clave(dv)
+        serie = serie[(serie["clave"] == param_sel) & (serie["punto"].isin(puntos_sel))].copy()
+        serie["origen"] = serie["simulado"].map({0: "Real", 1: "Simulado"})
+        archivo_png = nombre_archivo("dashboard", param_sel, sufijo_puntos, hoy)
+        titulo_evol = f"¿Cómo evoluciona {param_sel} en cada punto?"
+        if param_sel == SEPARADOR_OTROS:
+            st.info("Elija uno de los parámetros que aparecen debajo de este título en la lista.")
+        elif param_sel not in R.CLAVES:
+            # ---- Otros parámetros: solo visualización (sin bandas, límites ni alertas) ----
+            s_otro = R.serie_parametro(dv, param_sel, puntos_sel)
+            if s_otro.empty:
+                st.warning(f"No hay datos válidos de {param_sel} en los puntos elegidos.")
+                secciones["Evolución"].append({"titulo": titulo_evol, "mensaje":
+                                               f"No hay datos válidos de {param_sel} en los puntos elegidos."})
+            else:
+                unidad = R.unidad_predominante(dv, param_sel)
+                fig = go.Figure()
+                for p in [x for x in R.PUNTOS if x in puntos_sel]:
+                    g = s_otro[s_otro["punto"] == p]
+                    q, b = g[~g["bajo_limite"]], g[g["bajo_limite"]]
+                    if len(q):
+                        fig.add_trace(go.Scatter(
+                            x=q["fecha"], y=q["valor"], mode="lines+markers", name=p, legendgroup=p,
+                            line=dict(color=R.COLOR_PUNTO[p]),
+                            marker=dict(color=R.COLOR_PUNTO[p], size=7,
+                                        symbol=["x" if v else "circle" for v in q["simulado"]]),
+                            hovertemplate=f"{p}<br>%{{x|%d/%m/%Y}}<br>%{{y}} {unidad}<extra></extra>"))
+                    if len(b):
+                        fig.add_trace(go.Scatter(
+                            x=b["fecha"], y=b["valor"], mode="markers", name=f"{p} · bajo límite", legendgroup=p,
+                            showlegend=not len(q),
+                            marker=dict(symbol="triangle-down-open", size=11, color=R.COLOR_PUNTO[p], line=dict(width=2)),
+                            hovertemplate=(f"{p}<br>%{{x|%d/%m/%Y}}<br>&lt; %{{y}} {unidad} "
+                                           "(bajo límite de detección)<extra></extra>")))
+                if s_otro["bajo_limite"].any():
+                    # entrada de leyenda neutra que explica el símbolo
+                    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="bajo límite de detección",
+                                             marker=dict(symbol="triangle-down-open", size=11, color=GRIS_REFERENCIA,
+                                                         line=dict(width=2))))
+                fig.update_layout(height=460, legend_title_text="", margin=dict(t=30),
+                                  xaxis_title="Fecha", yaxis_title=f"{param_sel} ({unidad})" if unidad else param_sel)
+                if log:
+                    fig.update_yaxes(type="log")
+                grafico(fig, archivo_png)
+                nota_otro = ("▽ = medición bajo el límite de detección («Menor a»): se grafica el valor del límite. "
+                             "Las X son datos simulados.")
+                st.info("Este parámetro no genera alertas en el prototipo; se muestra solo para consulta.")
+                st.caption(nota_otro)
+                secciones["Evolución"].append({"titulo": titulo_evol, "fig": fig, "archivo": archivo_png,
+                                               "nota": "Parámetro solo de consulta (no genera alertas). " + nota_otro})
+        elif serie.empty:
+            st.info("No hay datos para la selección.")
+            secciones["Evolución"].append({"titulo": titulo_evol, "mensaje": "No hay datos para la selección."})
         else:
-            unidad = R.unidad_predominante(dv, param_sel)
-            fig = go.Figure()
-            for p in [x for x in R.PUNTOS if x in puntos_sel]:
-                g = s_otro[s_otro["punto"] == p]
-                q, b = g[~g["bajo_limite"]], g[g["bajo_limite"]]
-                if len(q):
-                    fig.add_trace(go.Scatter(
-                        x=q["fecha"], y=q["valor"], mode="lines+markers", name=p, legendgroup=p,
-                        line=dict(color=R.COLOR_PUNTO[p]),
-                        marker=dict(color=R.COLOR_PUNTO[p], size=7,
-                                    symbol=["x" if v else "circle" for v in q["simulado"]]),
-                        hovertemplate=f"{p}<br>%{{x|%d/%m/%Y}}<br>%{{y}} {unidad}<extra></extra>"))
-                if len(b):
-                    fig.add_trace(go.Scatter(
-                        x=b["fecha"], y=b["valor"], mode="markers", name=f"{p} · bajo límite", legendgroup=p,
-                        showlegend=not len(q),
-                        marker=dict(symbol="triangle-down-open", size=11, color=R.COLOR_PUNTO[p], line=dict(width=2)),
-                        hovertemplate=(f"{p}<br>%{{x|%d/%m/%Y}}<br>&lt; %{{y}} {unidad} "
-                                       "(bajo límite de detección)<extra></extra>")))
-            if s_otro["bajo_limite"].any():
-                # entrada de leyenda neutra que explica el símbolo
-                fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name="bajo límite de detección",
-                                         marker=dict(symbol="triangle-down-open", size=11, color=GRIS_REFERENCIA,
-                                                     line=dict(width=2))))
-            fig.update_layout(height=460, legend_title_text="", margin=dict(t=30),
-                              xaxis_title="Fecha", yaxis_title=f"{param_sel} ({unidad})" if unidad else param_sel)
-            if log:
-                fig.update_yaxes(type="log")
+            fig = px.line(serie, x="fecha", y="valor", color="punto", markers=True, log_y=log,
+                          symbol="origen", symbol_map={"Real": "circle", "Simulado": "x"},
+                          labels={"valor": f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]})", "fecha": "Fecha",
+                                  "punto": "Punto", "origen": "Origen"},
+                          category_orders={"punto": R.PUNTOS}, color_discrete_map=R.COLOR_PUNTO)
+            fig.add_vline(x=pd.Timestamp(CORTE), line_dash="dot", line_color=GRIS_REFERENCIA)
+            fig.add_annotation(x=pd.Timestamp(CORTE), y=1.02, yref="paper", text="corte línea base",
+                               showarrow=False, font=dict(size=11, color=GRIS_REFERENCIA))
+            x0, x1 = serie["fecha"].min(), serie["fecha"].max()
+            # Las líneas de referencia se dibujan como trazos (no como formas) para que funcionen en escala log
+            if param_sel == "Sulfato" and "ET-0F" in puntos_sel:
+                fig.add_trace(go.Scatter(x=[x0, x1], y=[LIMITE] * 2, mode="lines",
+                                         line=dict(color="#c0392b", dash="dash"),
+                                         name=f"Límite RCA ET-0F ({R.fmt_num(LIMITE)} mg/L)"))
+            if len(puntos_sel) == 1:
+                b = base[(base["punto"] == puntos_sel[0]) & (base["clave"] == param_sel)]
+                if not b.empty:
+                    lo, hi = b["minimo"].iat[0], b["maximo"].iat[0]
+                    fig.add_trace(go.Scatter(x=[x0, x1, x1, x0, x0], y=[lo, lo, hi, hi, lo], fill="toself",
+                                             fillcolor="rgba(46,134,222,0.12)", line=dict(width=0),
+                                             name="Rango histórico (línea base)", hoverinfo="skip"))
+            al = vigentes[(vigentes["parametro"] == param_sel) & (vigentes["punto"].isin(puntos_sel))]
+            if not al.empty:
+                fig.add_trace(go.Scatter(x=pd.to_datetime(al["fecha_dato"]), y=al["valor"], mode="markers",
+                                         marker=dict(size=16, color="rgba(0,0,0,0)", line=dict(color="#c0392b", width=2)),
+                                         name="Con alerta"))
+            fig.update_layout(height=460, legend_title_text="", margin=dict(t=30))
             grafico(fig, archivo_png)
-            figuras_dash.append((f"{param_sel} ({unidad})" if unidad else param_sel, fig, archivo_png))
-            st.info("Este parámetro no genera alertas en el prototipo; se muestra solo para consulta.")
-            st.caption("▽ = medición bajo el límite de detección («Menor a»): se grafica el valor del límite. "
-                       "Las X son datos simulados.")
-    elif serie.empty:
-        st.info("No hay datos para la selección.")
-    else:
-        fig = px.line(serie, x="fecha", y="valor", color="punto", markers=True, log_y=log,
-                      symbol="origen", symbol_map={"Real": "circle", "Simulado": "x"},
-                      labels={"valor": f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]})", "fecha": "Fecha",
-                              "punto": "Punto", "origen": "Origen"},
-                      category_orders={"punto": R.PUNTOS}, color_discrete_map=R.COLOR_PUNTO)
-        fig.add_vline(x=pd.Timestamp(CORTE), line_dash="dot", line_color=GRIS_REFERENCIA)
-        fig.add_annotation(x=pd.Timestamp(CORTE), y=1.02, yref="paper", text="corte línea base",
-                           showarrow=False, font=dict(size=11, color=GRIS_REFERENCIA))
-        x0, x1 = serie["fecha"].min(), serie["fecha"].max()
-        # Las líneas de referencia se dibujan como trazos (no como formas) para que funcionen en escala log
-        if param_sel == "Sulfato" and "ET-0F" in puntos_sel:
-            fig.add_trace(go.Scatter(x=[x0, x1], y=[LIMITE] * 2, mode="lines",
-                                     line=dict(color="#c0392b", dash="dash"),
-                                     name=f"Límite RCA ET-0F ({R.fmt_num(LIMITE)} mg/L)"))
-        if len(puntos_sel) == 1:
-            b = base[(base["punto"] == puntos_sel[0]) & (base["clave"] == param_sel)]
-            if not b.empty:
-                lo, hi = b["minimo"].iat[0], b["maximo"].iat[0]
-                fig.add_trace(go.Scatter(x=[x0, x1, x1, x0, x0], y=[lo, lo, hi, hi, lo], fill="toself",
-                                         fillcolor="rgba(46,134,222,0.12)", line=dict(width=0),
-                                         name="Rango histórico (línea base)", hoverinfo="skip"))
-        al = vigentes[(vigentes["parametro"] == param_sel) & (vigentes["punto"].isin(puntos_sel))]
-        if not al.empty:
-            fig.add_trace(go.Scatter(x=pd.to_datetime(al["fecha_dato"]), y=al["valor"], mode="markers",
-                                     marker=dict(size=16, color="rgba(0,0,0,0)", line=dict(color="#c0392b", width=2)),
-                                     name="Con alerta"))
-        fig.update_layout(height=460, legend_title_text="", margin=dict(t=30))
-        grafico(fig, archivo_png)
-        figuras_dash.append((f"{param_sel} ({R.UNIDAD_CLAVE[param_sel]}) · {', '.join(puntos_sel)}", fig, archivo_png))
-        st.caption("Seleccione un solo punto para ver la banda del rango histórico. Los círculos rojos marcan "
-                   "mediciones con alerta vigente; las X son datos simulados. Colores fijos por punto: "
-                   + " · ".join(f"{p}" for p in R.PUNTOS) + ". El ícono de cámara descarga el gráfico como PNG.")
+            nota_evol = ("Seleccione un solo punto para ver la banda del rango histórico. Los círculos rojos marcan "
+                         "mediciones con alerta vigente; las X son datos simulados. Colores fijos por punto: "
+                         + " · ".join(f"{p}" for p in R.PUNTOS) + ".")
+            st.caption(nota_evol + " El ícono de cámara descarga el gráfico como PNG.")
+            secciones["Evolución"].append({"titulo": titulo_evol, "fig": fig, "archivo": archivo_png,
+                                           "nota": f"{R.UNIDAD_CLAVE[param_sel]} · puntos: {', '.join(puntos_sel)}. "
+                                                   + nota_evol})
 
-    st.markdown("**Tendencias del período** (descriptivas: con 5 a 14 datos por punto no son estadísticamente robustas)")
-    tend = R.tendencias(dv)
-    tabla(tend, decimales={"pendiente_por_año": 2, "variación_primera_a_última_%": 1})
+        titulo_tend = ("Tendencias del período (descriptivas: con 5 a 14 datos por punto no son "
+                       "estadísticamente robustas)")
+        st.markdown(f"**{titulo_tend}**")
+        tend = R.tendencias(dv)
+        tabla(tend, decimales={"pendiente_por_año": 2, "variación_primera_a_última_%": 1})
 
+    # ======================= b) Comparación =======================
+    with sub[1]:
+        # ---- 2) Sulfato vs. conductividad ----
+        t2 = "¿Suben juntos el sulfato y la conductividad?"
+        n2 = ("Cada marca es un día en que se midieron sulfato y conductividad en el mismo punto (X = dato "
+              "simulado). La línea punteada es la tendencia lineal de cada punto. r cerca de 1: suben juntos; cerca "
+              "de −1: uno sube y el otro baja; cerca de 0: sin relación lineal. Correlación no implica causa.")
+        pregunta(t2, n2)
+        log_c = st.checkbox("Escala logarítmica", value=False, key="dash_log_corr")
+        pares = R.pares_sulfato_conductividad(dv, puntos_sel)
+        corr = R.correlacion_por_punto(pares)
+        if pares.empty:
+            st.info("No hay días con sulfato y conductividad medidos juntos en los puntos elegidos.")
+            secciones["Comparación"].append({"titulo": t2, "nota": n2, "mensaje": "No hay días con sulfato y "
+                                             "conductividad medidos juntos en los puntos elegidos."})
+        else:
+            fig2 = go.Figure()
+            for c in corr.itertuples():
+                g = pares[pares["punto"] == c.punto]
+                color = R.COLOR_PUNTO[c.punto]
+                fig2.add_trace(go.Scatter(
+                    x=g["sulfato"], y=g["conductividad"], mode="markers", legendgroup=c.punto,
+                    name=f"{c.punto} (r = {fmt(c.r, 2)}; n = {c.n})",
+                    marker=dict(color=color, size=9, symbol=["x" if v else "circle" for v in g["simulado"]],
+                                line=dict(width=1, color=color)),
+                    customdata=g["dia"],
+                    hovertemplate=(f"{c.punto}<br>%{{customdata|%d/%m/%Y}}<br>Sulfato %{{x:,.1f}} mg/L<br>"
+                                   "Conductividad %{y:,.0f} uS/cm<extra></extra>")))
+                xs, ys = R.puntos_recta(c.pendiente, c.intercepto, g["sulfato"].min(), g["sulfato"].max(), log=log_c)
+                if len(xs):
+                    fig2.add_trace(go.Scatter(x=xs, y=ys, mode="lines", legendgroup=c.punto, showlegend=False,
+                                              line=dict(color=color, dash="dash", width=2), hoverinfo="skip"))
+            fig2.update_layout(height=470, legend_title_text="", margin=dict(t=30),
+                               xaxis_title="Sulfato (mg/L)", yaxis_title="Conductividad (uS/cm)")
+            if log_c:
+                fig2.update_xaxes(type="log")
+                fig2.update_yaxes(type="log")
+            archivo2 = nombre_archivo("sulfato_vs_conductividad", sufijo_puntos, hoy)
+            grafico(fig2, archivo2)
+            tabla_r = corr.assign(lectura=corr["r"].map(R.texto_correlacion))[
+                ["punto", "n", "r", "lectura", "n_reales", "r_reales"]].rename(columns={
+                    "punto": "Punto", "n": "Pares", "r": "r", "lectura": "Lectura de r",
+                    "n_reales": "Pares reales", "r_reales": "r solo reales"})
+            tabla(tabla_r, decimales={"r": 2, "r solo reales": 2})
+            secciones["Comparación"].append({"titulo": t2, "nota": n2, "fig": fig2, "archivo": archivo2,
+                                             "tablas": [("Coeficiente de correlación por punto",
+                                                         tabla_r.round({"r": 2, "r solo reales": 2}))]})
+
+        st.divider()
+        # ---- 3) Diagrama de cajas por punto ----
+        t3 = "¿Qué punto está peor?"
+        param_caja = st.selectbox("Parámetro", R.CLAVES, index=2, key="dash_param_cajas")
+        n3 = ("Cada caja resume los datos reales hasta el corte de la línea base: la línea central es la mediana, "
+              "la caja contiene el 50 % central de los datos y los bigotes el resto (los puntos sueltos son valores "
+              "atípicos). Las marcas con borde oscuro son las mediciones posteriores al corte (● real, X simulada). "
+              + ("En sulfato y conductividad, más alto es peor; " if param_caja != "pH" else
+                 "En pH, más bajo (más ácido) es peor; ")
+              + "cada punto tiene un agua distinta, así que compare cada punto también con su propia caja.")
+        pregunta(t3, n3)
+        cajas = R.datos_cajas(dv, param_caja, CORTE, puntos_sel)
+        unidad3 = R.UNIDAD_CLAVE[param_caja]
+        if cajas.empty:
+            st.info(f"No hay datos válidos de {param_caja} en los puntos elegidos.")
+            secciones["Comparación"].append({"titulo": t3, "nota": n3,
+                                             "mensaje": f"No hay datos válidos de {param_caja} en los puntos elegidos."})
+        else:
+            fig3 = go.Figure()
+            for p in [x for x in R.PUNTOS if x in puntos_sel]:
+                b = cajas[(cajas["punto"] == p) & (cajas["periodo"] == R.PERIODO_BASE)]
+                if len(b):
+                    fig3.add_trace(go.Box(y=b["valor"], name=p, marker_color=R.COLOR_PUNTO[p], boxpoints="outliers",
+                                          showlegend=False, hovertemplate=f"{p}<br>%{{y:,.2f}} {unidad3}<extra></extra>"))
+            post = cajas[cajas["periodo"] == R.PERIODO_POSTERIOR]
+            if len(post):
+                fig3.add_trace(go.Scatter(
+                    x=post["punto"], y=post["valor"], mode="markers", name="Posterior al corte (● real, X simulada)",
+                    marker=dict(size=11, color=[R.COLOR_PUNTO[p] for p in post["punto"]],
+                                symbol=["x" if v else "circle" for v in post["simulado"]],
+                                line=dict(width=1.5, color="#1F2933")),
+                    customdata=post["fecha"],
+                    hovertemplate=f"%{{x}}<br>%{{customdata|%d/%m/%Y}}<br>%{{y:,.2f}} {unidad3}<extra></extra>"))
+            if param_caja == "Sulfato":
+                fig3.add_hline(y=LIMITE, line_dash="dash", line_color="#c0392b",
+                               annotation_text=f"Límite RCA ET-0F ({R.fmt_num(LIMITE)} mg/L)",
+                               annotation_position="top left", annotation_font_color="#c0392b")
+            fig3.update_layout(height=470, margin=dict(t=30), xaxis_title="Punto",
+                               yaxis_title=f"{param_caja} ({unidad3})", legend_title_text="",
+                               legend=dict(orientation="h", y=1.08, x=1, xanchor="right"))
+            fig3.update_xaxes(categoryorder="array", categoryarray=[p for p in R.PUNTOS if p in puntos_sel])
+            archivo3 = nombre_archivo("cajas", param_caja, sufijo_puntos, hoy)
+            grafico(fig3, archivo3)
+            res3 = R.resumen_cajas(cajas).rename(columns={"punto": "Punto", "periodo": "Período", "n": "N.º datos",
+                                                          "mediana": "Mediana", "maximo": "Máximo"})
+            tabla(res3, decimales={"Mediana": 2, "Máximo": 2})
+            secciones["Comparación"].append({"titulo": f"{t3} ({param_caja}, {unidad3})", "nota": n3, "fig": fig3,
+                                             "archivo": archivo3,
+                                             "tablas": [("Mediana y máximo por punto y período", res3)]})
+
+        st.divider()
+        # ---- 4) Mapa de calor de muestreo ----
+        t4 = "¿Estamos muestreando lo que deberíamos?"
+        n4 = ("Cada celda es un mes y un punto; el número es la cantidad de mediciones válidas de pH, conductividad y "
+              "sulfato (una campaña completa aporta al menos 3). Las celdas rosadas con 0 son meses sin ninguna "
+              "medición: revise si la campaña se hizo y no se cargó, o si no se hizo.")
+        pregunta(t4, n4)
+        conteo = R.conteo_mensual(dv, puntos_sel)
+        if conteo.empty:
+            st.info("No hay mediciones válidas en los puntos elegidos.")
+            secciones["Comparación"].append({"titulo": t4, "nota": n4,
+                                             "mensaje": "No hay mediciones válidas en los puntos elegidos."})
+        else:
+            m_tot = R.matriz_conteo(conteo)
+            zmax = max(float(m_tot.values.max()), 1.0)
+            corte_color = 0.5 / zmax
+            fig4 = go.Figure(go.Heatmap(
+                z=m_tot.values, x=list(m_tot.columns), y=list(m_tot.index), zmin=0, zmax=zmax,
+                colorscale=[[0, COLOR_SIN_DATOS], [corte_color, COLOR_SIN_DATOS], [corte_color, "#DCEBF7"],
+                            [1, "#5B9BD5"]],
+                xgap=2, ygap=2, texttemplate="%{z}", textfont=dict(color="#1F2933", size=11),
+                customdata=R.detalle_conteo(conteo),
+                colorbar=dict(title="Mediciones"),
+                hovertemplate=("%{y}<br>%{x|%m/%Y}<br>%{z} mediciones<br>pH %{customdata[0]} · Conductividad "
+                               "%{customdata[1]} · Sulfato %{customdata[2]}<extra></extra>")))
+            fig4.update_layout(height=150 + 55 * len(m_tot), margin=dict(t=20), xaxis_title="Mes")
+            fig4.update_xaxes(type="date", tickformat="%m/%Y", dtick="M2")
+            fig4.update_yaxes(autorange="reversed")
+            archivo4 = nombre_archivo("muestreo_mensual", sufijo_puntos, hoy)
+            grafico(fig4, archivo4)
+            vacios = int((conteo["total"] == 0).sum())
+            st.caption(f"{vacios} combinaciones mes × punto sin mediciones entre "
+                       f"{conteo['mes'].min():%m/%Y} y {conteo['mes'].max():%m/%Y}.")
+            secciones["Comparación"].append({"titulo": t4, "nota": n4, "fig": fig4, "archivo": archivo4,
+                                             "detalle": f"{vacios} combinaciones mes × punto sin mediciones entre "
+                                                        f"{conteo['mes'].min():%m/%Y} y {conteo['mes'].max():%m/%Y}."})
+
+    # ======================= c) Gestión =======================
+    with sub[2]:
+        # ---- 5) Medidor: último sulfato de ET-0F como % del límite ----
+        corte_verde, corte_rojo = umbrales["et0f_u1"], umbrales["et0f_u2"]
+        t5 = "¿Qué tan cerca está ET-0F del límite?"
+        n5 = (f"Último sulfato válido de ET-0F como porcentaje del límite oficial ({R.fmt_num(LIMITE)} mg/L, RCA "
+              f"N.º 02/2020). Verde ≤ {R.fmt_num(corte_verde * 100)} %, amarillo hasta {R.fmt_num(corte_rojo * 100)} %, "
+              "rojo sobre ese valor: los mismos cortes del umbral T3/T4 de la matriz (configuración oficial). "
+              "Es una señal para revisar, no una evaluación oficial de cumplimiento.")
+        pregunta(t5, n5)
+        ind = R.indicador_limite_et0f(dv, LIMITE, corte_verde, corte_rojo) if "ET-0F" in puntos_sel else None
+        if "ET-0F" not in puntos_sel:
+            st.info("ET-0F no está en el filtro de puntos: agréguelo para ver este indicador.")
+            secciones["Gestión"].append({"titulo": t5, "nota": n5, "mensaje": "ET-0F no está en el filtro de puntos."})
+        elif ind is None:
+            st.info("No hay mediciones válidas de sulfato en ET-0F.")
+            secciones["Gestión"].append({"titulo": t5, "nota": n5,
+                                         "mensaje": "No hay mediciones válidas de sulfato en ET-0F."})
+        else:
+            v_pct, r_pct = ind["corte_verde_pct"], ind["corte_rojo_pct"]
+            tope = max(150.0, r_pct * 1.3, ind["pct"] * 1.1)
+            fig5 = go.Figure(go.Indicator(
+                mode="gauge+number", value=ind["pct"],
+                number={"suffix": " %", "valueformat": ",.1f", "font": {"size": 40}},
+                title={"text": "Último sulfato de ET-0F (% del límite)", "font": {"size": 15}},
+                gauge={"axis": {"range": [0, tope], "ticksuffix": " %"},
+                       "bar": {"color": "#243B53", "thickness": 0.3},
+                       "threshold": {"line": {"color": "#C0392B", "width": 4}, "thickness": 0.9, "value": 100},
+                       "steps": [{"range": [0, v_pct], "color": R.BANDAS_LIMITE["Verde"]},
+                                 {"range": [v_pct, r_pct], "color": R.BANDAS_LIMITE["Amarillo"]},
+                                 {"range": [r_pct, tope], "color": R.BANDAS_LIMITE["Rojo"]}]}))
+            fig5.update_layout(height=300, margin=dict(t=70, b=10, l=60, r=60))
+            archivo5 = nombre_archivo("et0f_porcentaje_limite", hoy)
+            g5, _ = st.columns([2, 1])
+            with g5:
+                grafico(fig5, archivo5)
+            det5 = (f"Dato usado: {R.fmt_num(ind['valor'])} mg/L el {R.fmt_fecha(ind['fecha'], hora=False)} "
+                    f"({'simulado' if ind['simulado'] else 'real'}) · {R.fmt_num(ind['pct'], 1)} % del límite de "
+                    f"{R.fmt_num(LIMITE)} mg/L · banda {ind['banda'].lower()}")
+            st.markdown(f"**{det5}**")
+            secciones["Gestión"].append({"titulo": t5, "nota": n5, "fig": fig5, "archivo": archivo5, "detalle": det5})
+
+        st.divider()
+        # ---- 6) Gestión de alertas ----
+        t6 = "¿Estamos gestionando las alertas?"
+        n6 = ("Izquierda: alertas vigentes emitidas cada mes (según la fecha en que la plataforma las emitió, no la "
+              "del dato), apiladas por tipo; la línea verde indica cuántas de ellas ya están cerradas. Si la línea "
+              "queda bajo la barra, hay alertas pendientes. Derecha: en qué estado del ciclo está cada alerta hoy. "
+              "Las alertas de capacidad de la base y las de un punto vacío o desconocido no pertenecen a un punto "
+              "del filtro y se muestran siempre.")
+        pregunta(t6, n6)
+        # se excluyen solo las alertas de puntos conocidos que no están en el filtro: las de capacidad de la base y
+        # las de calidad del dato con un punto vacío o desconocido no pertenecen a ningún punto y se muestran siempre
+        al_dash = vigentes[vigentes["punto"].isin(puntos_sel) | ~vigentes["punto"].isin(R.PUNTOS)]
+        if al_dash.empty:
+            msg6 = ("No hay alertas vigentes para los puntos elegidos: no hay nada que gestionar. Las alertas aparecen "
+                    "cuando se cargan mediciones posteriores al corte de la línea base que salen del rango histórico, "
+                    "superan el límite de ET-0F o tienen problemas de calidad.")
+            st.success(msg6)
+            secciones["Gestión"].append({"titulo": t6, "nota": n6, "mensaje": msg6})
+        else:
+            pm = R.alertas_por_mes(al_dash)
+            tipos6 = [c for c in pm.columns if c not in ("mes", "emitidas", "cerradas")]
+            meses6 = pm["mes"].dt.strftime("%m/%Y")   # eje de categorías: barras de ancho normal aunque haya un mes
+            fig6 = go.Figure()
+            for tp in tipos6:
+                fig6.add_trace(go.Bar(x=meses6, y=pm[tp], name=tp, marker_color=COLOR_TIPO_ALERTA.get(tp, GRIS_REFERENCIA),
+                                      width=0.5, hovertemplate=f"{tp}<br>%{{x}}: %{{y}} emitidas<extra></extra>"))
+            fig6.add_trace(go.Scatter(x=meses6, y=pm["cerradas"], name="Cerradas", mode="lines+markers",
+                                      line=dict(color="#2E9E6B", width=3), marker=dict(size=10, symbol="diamond"),
+                                      hovertemplate="Cerradas<br>%{x}: %{y}<extra></extra>"))
+            fig6.update_layout(barmode="stack", height=380, margin=dict(t=30), xaxis_title="Mes de emisión",
+                               yaxis_title="Alertas", legend_title_text="",
+                               legend=dict(orientation="h", y=-0.25))
+            fig6.update_xaxes(type="category")
+            fig6.update_yaxes(rangemode="tozero")
+            est = R.estado_alertas(al_dash)
+            fig6b = go.Figure(go.Bar(x=est["alertas"], y=est["estado"], orientation="h", text=est["alertas"],
+                                     textposition="auto", marker_color=[COLOR_ESTADO[e] for e in est["estado"]],
+                                     hovertemplate="%{y}: %{x}<extra></extra>"))
+            fig6b.update_layout(height=380, margin=dict(t=30), xaxis_title="Alertas", yaxis_title="",
+                                title=dict(text="Estado actual", font=dict(size=14)))
+            fig6b.update_yaxes(autorange="reversed")
+            archivo6, archivo6b = nombre_archivo("alertas_por_mes", hoy), nombre_archivo("estado_alertas", hoy)
+            c6a, c6b = st.columns([1.6, 1])
+            with c6a:
+                grafico(fig6, archivo6)
+            with c6b:
+                grafico(fig6b, archivo6b)
+            det6 = (f"{len(al_dash)} alertas vigentes · "
+                    + " · ".join(f"{e}: {n}" for e, n in zip(est["estado"], est["alertas"])))
+            st.caption(det6)
+            secciones["Gestión"].append({"titulo": t6, "nota": n6, "figs": [(fig6, archivo6), (fig6b, archivo6b)],
+                                         "anchos": [0.6, 0.4], "detalle": det6})
+
+    # ---- Descarga del dashboard completo (todas las subpestañas, no solo la visible) ----
     dash_html = INF.html_dashboard(
-        KPIS,
-        figuras_dash, [("Tendencias del período", tend)],
+        KPIS, list(secciones.items()), [(titulo_tend, tend)],
         generado_por=f"{ss['cuenta']['nombre']} ({ss['usuario']}, {ss['rol']})",
-        filtros=f"Parámetro: {param_sel} · Puntos: {', '.join(puntos_sel) or '—'} · Línea base hasta "
-                f"{pd.Timestamp(CORTE):%d/%m/%Y} · Margen {R.fmt_num(MARGEN)} %")
-    st.download_button("⬇️ Descargar dashboard (HTML)", dash_html.encode("utf-8"),
-                       f"{nombre_archivo('dashboard_el_torito', param_sel, datetime.now().strftime('%Y%m%d_%H%M'))}.html",
-                       "text/html", help="Incluye los KPIs, el gráfico visible y la tabla de tendencias. Se abre "
-                       "sin internet en cualquier navegador.")
+        filtros=f"Puntos: {', '.join(puntos_sel) or '—'} · Parámetro de Evolución: {param_sel} · Parámetro de "
+                f"las cajas: {param_caja}",
+        corte=CORTE, margen=MARGEN)
+    zona_descarga.download_button(
+        "⬇️ Descargar dashboard (HTML)", dash_html.encode("utf-8"),
+        f"dashboard_el_torito_{datetime.now():%Y%m%d_%H%M}.html", "text/html", width="stretch",
+        help="Un solo archivo con los KPIs, todos los gráficos de las tres subpestañas (con sus notas) y la tabla de "
+             "tendencias. Se abre sin internet y se puede imprimir a PDF desde el navegador.")
 
 # ---------------------------------------------------------------------------
 # 3. Calidad de datos
@@ -1161,7 +1436,7 @@ with tabs[6]:
                    f"{R.fmt_num(cfg['cap_critico_pct'])} %")
     with i_col:
         a1, a2 = st.columns(2)
-        a1.metric("Espacio usado", f"{fmt(MB_USADOS, 2)} MB", f"de {fmt(CAPACIDAD, 0)} MB contratados",
+        a1.metric("Espacio usado", f"{fmt(MB_USADOS, 2)} MB", f"de {R.fmt_capacidad(CAPACIDAD)} MB contratados",
                   delta_color="off", delta_arrow="off", border=True,
                   help="page_count × page_size de SQLite. La capacidad contratada es configurable (Administrador).")
         a2.metric("Registros", fmt(conteo["registros"], 0),
@@ -1229,7 +1504,7 @@ with tabs[6]:
         st.button("Restablecer capacidad y rangos por defecto (500 MB, 70 %, 90 %)", on_click=restablecer_cfg,
                   args=(R.CLAVES_CAPACIDAD,))
     else:
-        st.caption(f"Capacidad {fmt(CAPACIDAD)} MB · Alerta desde {R.fmt_num(cfg['cap_alerta_pct'])} % · Crítico "
+        st.caption(f"Capacidad {R.fmt_capacidad(CAPACIDAD)} MB · Alerta desde {R.fmt_num(cfg['cap_alerta_pct'])} % · Crítico "
                    f"sobre {R.fmt_num(cfg['cap_critico_pct'])} %. 🔒 Solo el Administrador puede cambiarlos.")
 
 # ---------------------------------------------------------------------------
@@ -1270,7 +1545,7 @@ with tabs[7]:
         _fila("Equipos activos de la plataforma", n_equipos, "equipos"),
         _fila("Consumo eléctrico local estimado", round(kwh, 1), "kWh/año"),
         _fila("Uso de la base de datos", round(USO_PCT, 2), "%",
-              f"{fmt(USO_PCT, 1, ' %')} ({fmt(MB_USADOS, 2)} de {fmt(CAPACIDAD, 0)} MB, rango {NIVEL_USO})"),
+              f"{fmt(USO_PCT, 1, ' %')} ({fmt(MB_USADOS, 2)} de {R.fmt_capacidad(CAPACIDAD)} MB, rango {NIVEL_USO})"),
     ]
     st.table(pd.DataFrame([(f["Concepto"], f["Texto"]) for f in resumen], columns=["Concepto", "Valor"]).set_index("Concepto"))
     serie_s = R.serie_clave(dv)

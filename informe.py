@@ -19,6 +19,7 @@ from html import escape
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 
 import reglas as R
 
@@ -235,26 +236,100 @@ Datos históricos reales (marzo 2021 a septiembre 2022); los registros marcados 
 </body></html>"""
 
 
-def html_dashboard(kpis: list, figuras: list, tablas: list, filtros: str = "", generado_por: str = "") -> str:
-    """HTML autocontenido del dashboard: KPIs (etiqueta, valor, subtítulo, ayuda), gráficos (título, figura, archivo PNG)
-    y tablas (título, DataFrame). El primer gráfico incluye plotly.js para verse sin internet."""
+ESTILO_DASHBOARD = """
+.enc td,.enc th{font-size:13px} .enc th{background:#eef2f6;color:#243b53;width:22%}
+h2.sub{font-size:19px;background:#243b53;color:#fff;border:0;padding:6px 10px;border-radius:4px;margin-top:34px}
+.grafico{margin:14px 0 22px;padding:10px 12px;border:1px solid #cfd8e3;border-radius:8px;background:#fff}
+.grafico h3{font-size:16px;margin:2px 0 4px} .grafico .nota{margin:4px 0 8px}
+.grafico .fig{overflow-x:auto} .fila{display:flex;flex-wrap:nowrap} .grafico table{width:auto;min-width:50%}
+.msg{background:#f7f9fb;border:1px dashed #9fb3c8;padding:14px;border-radius:6px;color:#243b53}
+@page{size:A4 landscape;margin:10mm}
+@media print{
+  body{margin:0;max-width:none;padding:0;font-size:12px}
+  .grafico,.kpis,.kpi,table.enc,.tabla{break-inside:avoid;page-break-inside:avoid}
+  .grafico{border:0;padding:0;margin:0 0 6mm}
+  h2,h3{break-after:avoid;page-break-after:avoid}
+  h2.sub{break-before:page;page-break-before:always;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  h2.sub.primera{break-before:auto;page-break-before:auto}
+  .kpi,th{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .modebar-container{display:none!important}
+}
+"""
+ANCHO_FIGURA_HTML = 1000   # px: cabe en una hoja A4 horizontal (277 mm útiles ≈ 1.047 px)
+ALTO_MAX_FIGURA_HTML = 400  # px: gráfico + título + nota + tabla caben en una hoja (190 mm ≈ 718 px)
+
+
+def html_dashboard(kpis: list, secciones: list, tablas: list, filtros: str = "", generado_por: str = "",
+                   corte=None, margen=None) -> str:
+    """HTML autocontenido del dashboard completo.
+
+    kpis: (etiqueta, valor, subtítulo, ayuda). secciones: (nombre de la subpestaña, [gráfico, ...]); cada gráfico
+    es un dict con titulo, nota, fig (o None), archivo, mensaje (si no hay gráfico) y tablas [(título, DataFrame)].
+    tablas: (título, DataFrame) al final. plotly.js se incluye UNA sola vez en el encabezado (se abre sin internet).
+    Estilos @media print: hoja A4 horizontal, cada gráfico sin cortarse entre páginas.
+    """
+    from plotly.offline import get_plotlyjs
+
     tarjetas = "".join(f"<div class='kpi'><div class='et'>{escape(e)}</div><div class='v'>{escape(v)}</div>"
                        f"<div class='sub'>{escape(s)}</div><div class='ay'>{escape(a)}</div></div>"
                        for e, v, s, a in kpis)
-    graficos = ""
-    for i, (titulo, fig, archivo) in enumerate(figuras):
-        fig = ajustar_figura(fig)
-        fig.update_layout(template="plotly_white", paper_bgcolor="#fff", plot_bgcolor="#fff", font_color="#243b53")
-        graficos += f"<h2>{escape(titulo)}</h2>" + fig.to_html(full_html=False, include_plotlyjs=(i == 0),
-                                                               config=config_grafico(archivo))
-    tbl = "".join(f"<h2>{escape(t)}</h2>{_tabla(df)}" for t, df in tablas)
+    cuerpo, n = "", 0
+    for j, (nombre, graficos) in enumerate(secciones):
+        cuerpo += f"<h2 class='sub{' primera' if j == 0 else ''}'>{escape(nombre)}</h2>"
+        for g in graficos:
+            bloque = f"<h3>{escape(g['titulo'])}</h3>"
+            if g.get("nota"):
+                bloque += f"<p class='nota'>{escape(g['nota'])}</p>"
+            figs = list(g.get("figs", []))
+            if g.get("fig") is not None:
+                figs.insert(0, (g["fig"], g.get("archivo")))
+            # varios gráficos de una misma pregunta van lado a lado (así el bloque cabe en una hoja)
+            anchos = g.get("anchos") or [1 / max(len(figs), 1)] * len(figs)
+            html_figs = ""
+            for (fig, archivo), frac in zip(figs, anchos):
+                fig = ajustar_figura(go.Figure(fig))   # copia: no altera la figura de la pantalla
+                fig.update_layout(template="plotly_white", paper_bgcolor="#fff", plot_bgcolor="#fff",
+                                  font_color="#243b53", width=int(ANCHO_FIGURA_HTML * frac), autosize=False,
+                                  height=min(fig.layout.height or ALTO_MAX_FIGURA_HTML, ALTO_MAX_FIGURA_HTML))
+                n += 1
+                cfg = dict(config_grafico(archivo or f"grafico_{n}"), responsive=False)
+                html_figs += "<div>" + fig.to_html(full_html=False, include_plotlyjs=False, config=cfg,
+                                                   div_id=f"grafico_{n}") + "</div>"
+            if html_figs:
+                bloque += f"<div class='fig fila'>{html_figs}</div>"
+            if g.get("detalle"):
+                bloque += f"<p><b>{escape(g['detalle'])}</b></p>"
+            if g.get("mensaje"):
+                bloque += f"<div class='msg'>{escape(g['mensaje'])}</div>"
+            for t, df in g.get("tablas", []):
+                bloque += f"<p class='nota'><b>{escape(t)}</b></p><div class='tabla'>{_tabla(df)}</div>"
+            cuerpo += f"<section class='grafico'>{bloque}</section>"
+    tbl = "".join(f"<section class='grafico'><h3>{escape(t)}</h3>{_tabla(df)}</section>" for t, df in tablas)
+    ahora = datetime.now()
+    enc = [("Proyecto", "Monitoreo ambiental · Tranque de relaves El Torito"),
+           ("Institución", R.AUTORES["institucion"]),
+           ("Autores", ", ".join(R.AUTORES["autores"]) + f" · Profesora: {R.AUTORES['profesora']} · {R.AUTORES['anio']}"),
+           ("Generado por", generado_por or "—"),
+           ("Fecha de generación", f"{ahora:%d/%m/%Y %H:%M}")]
+    if corte is not None:
+        enc.append(("Línea base con datos hasta", f"{pd.Timestamp(corte):%d/%m/%Y}"))
+    if margen is not None:
+        enc.append(("Margen de tolerancia", R.fmt_num(margen, suf=" %")))
+    if filtros:
+        enc.append(("Filtros", filtros))
+    filas_enc = "".join(f"<tr><th>{escape(a)}</th><td>{escape(str(b))}</td></tr>" for a, b in enc)
     return f"""<!doctype html><html lang="es"><head><meta charset="utf-8">
 <title>Dashboard · Monitoreo El Torito</title><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>{ESTILO}</style></head><body>
+<style>{ESTILO}{ESTILO_DASHBOARD}</style>
+<script type="text/javascript">{get_plotlyjs()}</script></head><body>
 <h1>Dashboard · Monitoreo ambiental del tranque El Torito</h1>
-<p class="nota">Generado el {datetime.now():%d/%m/%Y %H:%M}{(" por " + escape(generado_por)) if generado_por else ""}. {escape(filtros)}</p>
+<table class="res enc">{filas_enc}</table>
+<p class="nota">Datos históricos reales (marzo 2021 a septiembre 2022); los registros simulados (X) son de demostración.
+Solo se grafican datos válidos. Una alerta indica revisión, no incumplimiento.</p>
+<p class="noprint nota">Para guardarlo como PDF: Imprimir → Guardar como PDF (hoja horizontal).</p>
+<h2>Indicadores (KPI)</h2>
 <div class="kpis">{tarjetas}</div>
-{graficos}
+{cuerpo}
 {tbl}
 {_pie_autores()}
 </body></html>"""
