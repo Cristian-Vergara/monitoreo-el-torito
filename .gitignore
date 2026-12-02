@@ -21,3 +21,6 @@ pruebas_qa/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Ejecutable para Windows (zip de ~100 MB: supera el límite de GitHub; se entrega aparte)
+ejecutable/
