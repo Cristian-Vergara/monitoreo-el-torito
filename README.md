@@ -92,7 +92,7 @@ Casos de prueba automáticos (incluyen los archivos de ejemplo de `datos/prueba/
 están en `datos/prueba/LEEME_resultados_esperados.txt`):
 
 ```bash
-pytest -q          # 115 pruebas (test_reglas.py: cálculos y base; test_acceso.py: ingreso, contraseñas y permisos)
+pytest -q          # 131 pruebas (test_reglas.py: cálculos, base y gráficos del Dashboard; test_acceso.py: ingreso, contraseñas y permisos)
 ```
 
 ## 2. Variables de ingreso
@@ -203,15 +203,44 @@ Unidades esperadas: pH en `unidad pH`, conductividad en `uS/cm`, sulfato en `mg/
 
 - **Encabezado**: tarjetas de KPI (registros, K1, alertas vigentes, superación normativa, K2, K3, K4 y uso de
   la base), cada una con un ícono ? que explica cómo se calcula.
-- **Dashboard**: cada punto tiene un **color fijo** (Laguna AO-3 azul, Dren AO-1 naranjo, Pozo 8/A morado, ET-0F
-  verde azulado) en todos los gráficos y en el informe HTML. Botón **Descargar dashboard (HTML)** con los KPIs, el
-  gráfico visible y las tendencias (se abre sin internet); el ícono de cámara de cada gráfico lo descarga como PNG
-  con un nombre claro (p. ej. `dashboard_Sulfato_4_puntos_20261201.png`). Evolución por punto de pH, conductividad y sulfato (los que generan alertas), con la línea
-  del límite de 250 mg/L, la banda del rango histórico (al elegir un solo punto) y las mediciones con alerta
-  marcadas. Debajo de «Otros parámetros (solo visualización)» se puede graficar cualquier otro parámetro con
-  datos (por ejemplo, Cobre Total), con su unidad en el eje; los valores «Menor a» se muestran como ▽ en el
-  valor del límite de detección. Esos parámetros no generan alertas ni tienen bandas o límites. Se actualiza
-  al cargar o corregir datos.
+- **Dashboard**: el filtro de **puntos** queda arriba y se aplica a tres subpestañas. Cada punto tiene un **color
+  fijo** (Laguna AO-3 azul, Dren AO-1 naranjo, Pozo 8/A morado, ET-0F verde azulado) en todos los gráficos y en el
+  informe HTML; los números van con coma decimal y las fechas como dd/mm/aaaa. Solo se grafican datos válidos y los
+  simulados se marcan con X. Cada gráfico tiene como título **la pregunta que responde** y una nota de cómo leerlo.
+  Todos los roles ven el Dashboard completo. La preparación de los datos de cada gráfico está en `reglas.py`
+  (sección 8, con pruebas en `test_reglas.py`); `app.py` solo dibuja.
+  - **Evolución**: evolución por punto de pH, conductividad y sulfato (los que generan alertas), con la línea del
+    límite de 250 mg/L, la banda del rango histórico (al elegir un solo punto) y las mediciones con alerta marcadas.
+    Debajo de «Otros parámetros (solo visualización)» se puede graficar cualquier otro parámetro con datos (por
+    ejemplo, Cobre Total); los valores «Menor a» se muestran como ▽ en el valor del límite de detección. Debajo, la
+    tabla de **tendencias** del período.
+  - **Comparación**:
+    - *¿Suben juntos el sulfato y la conductividad?* — dispersión sulfato (mg/L) vs. conductividad (µS/cm) por punto,
+      emparejando las mediciones del mismo punto y el mismo día (promedio diario si hay más de una). Una línea de
+      tendencia por punto y el **coeficiente de correlación r** en la leyenda y en una tabla (r con todos los pares
+      válidos y r solo con los reales; con menos de 3 pares no se calcula). Escala logarítmica opcional. Correlación
+      no implica causa.
+    - *¿Qué punto está peor?* — diagrama de cajas de pH, conductividad o sulfato por punto con los datos **reales
+      hasta el corte** (los mismos de la línea base); las mediciones **posteriores al corte** se marcan encima
+      (● real, X simulada). Línea de 250 mg/L cuando el parámetro es sulfato. Tabla con mediana y máximo por período.
+    - *¿Estamos muestreando lo que deberíamos?* — mapa de calor mes × punto con el n.º de mediciones válidas de pH,
+      conductividad y sulfato; los meses sin datos aparecen en **rosado** (todos los meses entre la primera y la
+      última medición).
+  - **Gestión**:
+    - *¿Qué tan cerca está ET-0F del límite?* — medidor con el último sulfato válido de ET-0F como % del límite
+      oficial de la configuración. Bandas: verde ≤ 80 %, amarillo 80–100 %, rojo > 100 %, que son los cortes del
+      umbral T3/T4 de la matriz (`et0f_u1`, `et0f_u2`): si se cambian en la configuración, el medidor los usa.
+      Debajo, el valor y la fecha del dato usado.
+    - *¿Estamos gestionando las alertas?* — barras por **mes de emisión** con las alertas vigentes apiladas por
+      tipo y una línea con cuántas están cerradas; al lado, el estado actual (Abierta, Revisada, Acción registrada,
+      Cerrada). Las alertas de capacidad de la base y las de un punto vacío o desconocido se muestran con cualquier
+      filtro. Sin alertas se muestra un mensaje en lugar de un gráfico vacío.
+  - **⬇️ Descargar dashboard (HTML)** (arriba, junto al filtro): genera `dashboard_el_torito_AAAAMMDD_HHMM.html`, un
+    único archivo con el encabezado (proyecto, autores, quién lo generó, fecha, línea base y margen), las 8 tarjetas
+    de KPI, **todos** los gráficos de las tres subpestañas (no solo el visible) con sus títulos y notas, y la tabla de
+    tendencias. Plotly va incluido una sola vez, así que se abre sin internet. Para PDF: Imprimir → Guardar como PDF;
+    la hoja queda horizontal (A4) y ningún gráfico se corta entre páginas. El ícono de cámara de cada gráfico lo
+    descarga como PNG con un nombre claro (p. ej. `dashboard_Sulfato_4_puntos_20261201.png`).
 - **Calidad de datos**: K1 por punto, registros inválidos, anómalos y meses sin mediciones.
 - **Alertas**: tabla con colores, Valor / Rango aceptado / Desvío, ficha de la alerta seleccionada, gestión del
   ciclo, tabla de rangos de alerta vigentes, configuración oficial y bitácora.
@@ -279,13 +308,14 @@ gestionadas se pierden; para conservarlas habría que usar una base externa).
 app.py              interfaz (pantalla de ingreso y pestañas)
 acceso.py           cuentas, contraseñas cifradas, permisos por rol, bloqueo e inactividad (sin Streamlit)
 crear_usuario.py    crea una cuenta e imprime el bloque para los Secrets
-reglas.py           validación, línea base, alertas, KPI, matriz, carga de archivos y campañas
+reglas.py           validación, línea base, alertas, KPI, matriz, carga de archivos y campañas,
+                    y preparación de los datos de los gráficos del Dashboard
                     (sin Streamlit, probado con pytest)
 almacen.py          base SQLite: registros, alertas, bitácora, equipos, configuración y cargas
                     (escrituras protegidas con un candado; migración automática de bases antiguas)
-informe.py          informe de salida (Excel y HTML) y HTML del dashboard
-test_reglas.py      81 casos de prueba (cálculos y base de datos)
-test_acceso.py      34 casos de prueba (ingreso, contraseñas, bloqueo, formato de los Secrets y permisos)
+informe.py          informe de salida (Excel y HTML) y HTML del dashboard completo
+test_reglas.py      casos de prueba de cálculos, base de datos y preparación de los gráficos del Dashboard
+test_acceso.py      casos de prueba (ingreso, contraseñas, bloqueo, formato de los Secrets y permisos)
 datos/prueba/       6 archivos de prueba (simulados) y LEEME_resultados_esperados.txt
 datos/torito_4_puntos.csv   1.869 registros reales de los 4 puntos
 requirements.txt    librerías
