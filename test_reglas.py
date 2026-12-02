@@ -725,3 +725,10 @@ def test_autores_en_los_html_de_salida():
     import informe as INF
     assert all(linea in INF.html_dashboard([], [], []) for linea in LINEAS_AUTORES)
     assert all(linea in INF._pie_autores() for linea in LINEAS_AUTORES)
+
+
+def test_pie_del_sitio_sin_seccion_ni_grupo():
+    pie = R.pie_sitio()
+    assert "Universidad Tecnológica Metropolitana (UTEM)" in pie and "Facultad de Ingeniería" in pie
+    assert "Sección" not in pie and "Grupo" not in pie
+    assert "Carolina Parodi" in pie and "2026" in pie

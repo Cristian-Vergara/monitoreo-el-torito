@@ -338,7 +338,7 @@ def _minutos(seg: float) -> int:
 
 def pantalla_ingreso():
     st.title("Monitoreo ambiental · Tranque El Torito")
-    st.caption("Prototipo académico · Ingeniería Ambiental UTEM · Sección 411 · Grupo 1")
+    st.caption("Prototipo académico de monitoreo ambiental")
     if not CUENTAS:
         st.error("**No hay cuentas de usuario configuradas**, por lo que la plataforma no puede abrirse.\n\n"
                  "- **En su computador**: copie `.streamlit/secrets.toml.ejemplo` como `.streamlit/secrets.toml` "
@@ -385,7 +385,8 @@ def pantalla_ingreso():
             else:
                 st.error("Usuario o contraseña incorrectos.")
     st.caption("Datos históricos reales (mar 2021 – sep 2022). No es un diagnóstico actual del tranque.")
-    st.caption("  \n".join(R.lineas_autores()))
+    st.divider()
+    st.caption("Autores: " + ", ".join(R.AUTORES["autores"]) + "  \n" + R.pie_sitio())
 
 
 if not ss.get("cuenta"):
@@ -397,10 +398,7 @@ if not ss.get("cuenta"):
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### 💧 Monitoreo El Torito")
-    st.caption(f"Grupo 1 · Sección 411 · UTEM {R.AUTORES['anio']}")
-    with st.expander("Autores"):
-        st.markdown("\n".join(f"- {n}" for n in R.AUTORES["autores"]))
-        st.caption(f"Profesora: {R.AUTORES['profesora']}  \n{R.AUTORES['institucion']}")
+    st.caption("  \n".join(R.AUTORES["autores"]))          # integrantes (sin número de grupo)
     with st.container(border=True):
         st.markdown(f"👤 **{ss['cuenta']['nombre']}**")
         st.caption(f"Usuario: {ss['usuario']} · Rol: **{ss['rol']}**")
@@ -1295,3 +1293,9 @@ with tabs[7]:
     st.caption("El Excel incluye las hojas Resumen, Matriz tranque, Matriz plataforma, Indicadores, Alertas (con rango "
                "aceptado y desvío), Línea base, Rangos de alerta, Equipos, Cargas de la base, Datos inválidos, "
                "Bitácora y Datos validados. Los números y fechas se guardan como números y fechas.")
+
+# ---------------------------------------------------------------------------
+# Pie del sitio (debajo de todas las pestañas): universidad y facultad, sin sección ni número de grupo
+# ---------------------------------------------------------------------------
+st.divider()
+st.caption(R.pie_sitio())

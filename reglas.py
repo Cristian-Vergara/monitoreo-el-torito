@@ -27,7 +27,14 @@ AUTORES = {
     "autores": ("Cristóbal Carreño", "Fernando Neculqueo", "Elliot Acevedo", "Benjamin Aballay", "Cristian Vergara"),
     "profesora": "Carolina Parodi",
     "anio": 2026,
+    # para el pie del sitio (sin sección ni número de grupo)
+    "universidad": "Universidad Tecnológica Metropolitana (UTEM) · Facultad de Ingeniería · Ingeniería Ambiental",
 }
+
+
+def pie_sitio() -> str:
+    """Pie de página del sitio: universidad y facultad, profesora y año (sin sección ni grupo)."""
+    return f"{AUTORES['universidad']} · Profesora: {AUTORES['profesora']} · {AUTORES['anio']}"
 
 
 def lineas_autores() -> list:
