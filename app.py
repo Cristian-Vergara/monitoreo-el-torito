@@ -398,7 +398,6 @@ if not ss.get("cuenta"):
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### 💧 Monitoreo El Torito")
-    st.caption("  \n".join(R.AUTORES["autores"]))          # integrantes (sin número de grupo)
     with st.container(border=True):
         st.markdown(f"👤 **{ss['cuenta']['nombre']}**")
         st.caption(f"Usuario: {ss['usuario']} · Rol: **{ss['rol']}**")
@@ -1295,7 +1294,7 @@ with tabs[7]:
                "Bitácora y Datos validados. Los números y fechas se guardan como números y fechas.")
 
 # ---------------------------------------------------------------------------
-# Pie del sitio (debajo de todas las pestañas): universidad y facultad, sin sección ni número de grupo
+# Pie del sitio (debajo de todas las pestañas): autores, universidad y facultad, sin sección ni número de grupo
 # ---------------------------------------------------------------------------
 st.divider()
-st.caption(R.pie_sitio())
+st.caption("Autores: " + ", ".join(R.AUTORES["autores"]) + "  \n" + R.pie_sitio())
