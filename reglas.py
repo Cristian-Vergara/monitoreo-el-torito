@@ -1427,20 +1427,35 @@ TIPOS_ALERTA = ["Posible superación normativa", "Revisión", "Calidad del dato"
 
 
 def alertas_por_mes(alertas: pd.DataFrame) -> pd.DataFrame:
-    """Alertas emitidas por mes de emisión, separadas por tipo, y cuántas de ellas están cerradas.
+    """Alertas por MES DEL DATO (fecha_dato), separadas por tipo, y cuántas de ellas están cerradas.
 
+    Las alertas de capacidad de la base no tienen fecha de dato: se agrupan por su fecha de emisión (también una
+    alerta sin fecha_dato válida). Se incluyen todos los meses entre el primer y el último mes de los datos (los
+    meses sin alertas quedan en 0); los meses que solo tienen alertas de capacidad se agregan sin rellenar el
+    intervalo (suelen estar muy lejos de los datos).
     Columnas: mes (primer día del mes), una por tipo presente (en el orden de TIPOS_ALERTA), emitidas, cerradas.
     Sin alertas devuelve una tabla vacía.
     """
+    vacia = pd.DataFrame(columns=["mes", "emitidas", "cerradas"])
     if alertas is None or alertas.empty:
-        return pd.DataFrame(columns=["mes", "emitidas", "cerradas"])
-    a = alertas.assign(mes=pd.to_datetime(alertas["emitida"], errors="coerce").dt.to_period("M"))
+        return vacia
+    a = alertas.copy()
+    dato = pd.to_datetime(a["fecha_dato"] if "fecha_dato" in a.columns else pd.Series(pd.NaT, index=a.index),
+                          errors="coerce")
+    emision = pd.to_datetime(a["emitida"] if "emitida" in a.columns else pd.Series(pd.NaT, index=a.index),
+                             errors="coerce")
+    por_emision = (a["tipo"] == TIPO_CAPACIDAD) | dato.isna()
+    a["mes"] = dato.where(~por_emision, emision).dt.to_period("M")
     a = a[a["mes"].notna()]
     if a.empty:
-        return pd.DataFrame(columns=["mes", "emitidas", "cerradas"])
+        return vacia
     t = a.groupby(["mes", "tipo"]).size().unstack("tipo", fill_value=0)
     tipos = [x for x in TIPOS_ALERTA if x in t.columns] + [x for x in t.columns if x not in TIPOS_ALERTA]
-    meses = pd.period_range(a["mes"].min(), a["mes"].max(), freq="M")
+    meses_dato = a.loc[~por_emision.loc[a.index], "mes"]
+    meses = set(a["mes"])
+    if len(meses_dato):
+        meses |= set(pd.period_range(meses_dato.min(), meses_dato.max(), freq="M"))
+    meses = pd.PeriodIndex(sorted(meses), freq="M")
     t = t.reindex(meses, fill_value=0)[tipos]
     t["emitidas"] = t[tipos].sum(axis=1)
     t["cerradas"] = a[a["estado"] == "Cerrada"].groupby("mes").size().reindex(meses, fill_value=0)

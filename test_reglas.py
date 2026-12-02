@@ -854,21 +854,40 @@ def test_indicador_limite_et0f_con_distintos_cortes():
     assert R.indicador_limite_et0f(_dv([_med("2022-01-10", "Pozo 8/A", "Sulfato", 1)]), 250) is None
 
 
-def test_alertas_por_mes_y_estado():
-    vacia = R.alertas_por_mes(pd.DataFrame(columns=["emitida", "tipo", "estado"]))
-    assert vacia.empty and list(vacia.columns) == ["mes", "emitidas", "cerradas"]
+def test_alertas_por_mes_del_dato_y_estado():
+    vacia = R.alertas_por_mes(pd.DataFrame(columns=["fecha_dato", "emitida", "tipo", "estado"]))
+    assert vacia.empty and list(vacia.columns) == ["mes", "emitidas", "cerradas"]      # base sin alertas
     assert R.alertas_por_mes(None).empty
     assert list(R.estado_alertas(pd.DataFrame())["alertas"]) == [0, 0, 0, 0]
-    a = pd.DataFrame({"emitida": ["2023-01-05 10:00", "2023-01-20 10:00", "2023-03-02 10:00", "2023-03-02 11:00"],
+    # todas emitidas el mismo día (como al cargar un archivo): se agrupan por el mes del DATO
+    a = pd.DataFrame({"fecha_dato": ["2023-01-05 10:00", "2023-01-20 10:00", "2023-03-02 10:00", "2023-03-02 11:00"],
+                      "emitida": ["2026-12-02 00:20"] * 4,
                       "tipo": ["Revisión", "Posible superación normativa", "Revisión", "Calidad del dato"],
                       "estado": ["Cerrada", "Abierta", "Revisada", "Cerrada"]})
     m = R.alertas_por_mes(a).set_index("mes")
-    assert len(m) == 3 and m.loc[pd.Timestamp("2023-02-01"), "emitidas"] == 0   # febrero sin alertas
+    assert list(m.index) == list(pd.date_range("2023-01-01", "2023-03-01", freq="MS"))
+    assert m.loc[pd.Timestamp("2023-02-01"), "emitidas"] == 0                          # febrero sin alertas
     assert list(m.columns[:3]) == ["Posible superación normativa", "Revisión", "Calidad del dato"]
     assert m.loc[pd.Timestamp("2023-01-01"), "emitidas"] == 2 and m.loc[pd.Timestamp("2023-01-01"), "cerradas"] == 1
     assert m.loc[pd.Timestamp("2023-03-01"), "Revisión"] == 1 and m.loc[pd.Timestamp("2023-03-01"), "cerradas"] == 1
     e = R.estado_alertas(a).set_index("estado")["alertas"]
     assert list(e.index) == R.ESTADOS and e["Cerrada"] == 2 and e["Acción registrada"] == 0
+
+
+def test_alertas_de_capacidad_se_agrupan_por_emision():
+    a = pd.DataFrame({"fecha_dato": ["2023-01-05 10:00", "2023-03-02 10:00", None],
+                      "emitida": ["2026-12-02 00:20", "2026-12-02 00:20", "2026-12-02 00:20"],
+                      "tipo": ["Revisión", "Revisión", R.TIPO_CAPACIDAD],
+                      "estado": ["Abierta", "Abierta", "Cerrada"]})
+    m = R.alertas_por_mes(a).set_index("mes")
+    # meses de los datos completos (ene–mar 2023) + el mes de emisión de la de capacidad, sin rellenar el intervalo
+    assert list(m.index) == [pd.Timestamp("2023-01-01"), pd.Timestamp("2023-02-01"), pd.Timestamp("2023-03-01"),
+                             pd.Timestamp("2026-12-01")]
+    assert m.loc[pd.Timestamp("2026-12-01"), R.TIPO_CAPACIDAD] == 1
+    assert m.loc[pd.Timestamp("2026-12-01"), "cerradas"] == 1 and m["emitidas"].sum() == 3
+    # solo alertas de capacidad
+    c = R.alertas_por_mes(a[a["tipo"] == R.TIPO_CAPACIDAD])
+    assert list(c["mes"]) == [pd.Timestamp("2026-12-01")]
 
 
 def test_puntos_recta_de_tendencia():

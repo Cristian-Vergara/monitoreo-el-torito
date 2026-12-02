@@ -92,7 +92,7 @@ Casos de prueba automáticos (incluyen los archivos de ejemplo de `datos/prueba/
 están en `datos/prueba/LEEME_resultados_esperados.txt`):
 
 ```bash
-pytest -q          # 131 pruebas (test_reglas.py: cálculos, base y gráficos del Dashboard; test_acceso.py: ingreso, contraseñas y permisos)
+pytest -q          # 132 pruebas (test_reglas.py: cálculos, base y gráficos del Dashboard; test_acceso.py: ingreso, contraseñas y permisos)
 ```
 
 ## 2. Variables de ingreso
@@ -231,8 +231,9 @@ Unidades esperadas: pH en `unidad pH`, conductividad en `uS/cm`, sulfato en `mg/
       oficial de la configuración. Bandas: verde ≤ 80 %, amarillo 80–100 %, rojo > 100 %, que son los cortes del
       umbral T3/T4 de la matriz (`et0f_u1`, `et0f_u2`): si se cambian en la configuración, el medidor los usa.
       Debajo, el valor y la fecha del dato usado.
-    - *¿Estamos gestionando las alertas?* — barras por **mes de emisión** con las alertas vigentes apiladas por
-      tipo y una línea con cuántas están cerradas; al lado, el estado actual (Abierta, Revisada, Acción registrada,
+    - *¿Estamos gestionando las alertas?* — barras por **mes del dato** (`fecha_dato`) con las alertas vigentes
+      apiladas por tipo y una línea con cuántas están cerradas (las alertas de capacidad de la base no tienen fecha
+      de dato: van en su mes de emisión); al lado, el estado actual (Abierta, Revisada, Acción registrada,
       Cerrada). Las alertas de capacidad de la base y las de un punto vacío o desconocido se muestran con cualquier
       filtro. Sin alertas se muestra un mensaje en lugar de un gráfico vacío.
   - **⬇️ Descargar dashboard (HTML)** (arriba, junto al filtro): genera `dashboard_el_torito_AAAAMMDD_HHMM.html`, un

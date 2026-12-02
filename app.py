@@ -304,8 +304,8 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
     con los datos reales hasta el corte y las mediciones posteriores marcadas) · **¿Estamos muestreando lo que
     deberíamos?** (mapa de calor mes × punto con el n.º de mediciones; los meses sin datos en rosado).
   - *Gestión*: **¿Qué tan cerca está ET-0F del límite?** (medidor con el último sulfato como % del límite; verde,
-    amarillo y rojo con los cortes T3/T4 de la matriz) · **¿Estamos gestionando las alertas?** (alertas emitidas por
-    mes y tipo, cuántas están cerradas y el estado actual del ciclo).
+    amarillo y rojo con los cortes T3/T4 de la matriz) · **¿Estamos gestionando las alertas?** (alertas por mes del
+    dato y tipo, cuántas están cerradas y el estado actual del ciclo).
   - **⬇️ Descargar dashboard (HTML)**: un solo archivo con los KPIs y **todos** los gráficos de las tres
     subpestañas, que se abre sin internet y se imprime a PDF (hoja horizontal) sin cortar los gráficos.
 - **Calidad de datos (K1)**: registros válidos, inválidos y anómalos, y meses sin mediciones.
@@ -1061,11 +1061,11 @@ with tabs[1]:
         st.divider()
         # ---- 6) Gestión de alertas ----
         t6 = "¿Estamos gestionando las alertas?"
-        n6 = ("Izquierda: alertas vigentes emitidas cada mes (según la fecha en que la plataforma las emitió, no la "
-              "del dato), apiladas por tipo; la línea verde indica cuántas de ellas ya están cerradas. Si la línea "
-              "queda bajo la barra, hay alertas pendientes. Derecha: en qué estado del ciclo está cada alerta hoy. "
-              "Las alertas de capacidad de la base y las de un punto vacío o desconocido no pertenecen a un punto "
-              "del filtro y se muestran siempre.")
+        n6 = ("Izquierda: alertas vigentes según el MES DEL DATO que las generó, apiladas por tipo; la línea verde "
+              "indica cuántas de ellas ya están cerradas. Si la línea queda bajo la barra, hay alertas pendientes. "
+              "Las alertas de capacidad de la base no tienen fecha de dato: se ubican en el mes en que la plataforma "
+              "las emitió. Derecha: en qué estado del ciclo está cada alerta hoy. Las alertas de capacidad y las de "
+              "un punto vacío o desconocido no pertenecen a un punto del filtro y se muestran siempre.")
         pregunta(t6, n6)
         # se excluyen solo las alertas de puntos conocidos que no están en el filtro: las de capacidad de la base y
         # las de calidad del dato con un punto vacío o desconocido no pertenecen a ningún punto y se muestran siempre
@@ -1083,11 +1083,11 @@ with tabs[1]:
             fig6 = go.Figure()
             for tp in tipos6:
                 fig6.add_trace(go.Bar(x=meses6, y=pm[tp], name=tp, marker_color=COLOR_TIPO_ALERTA.get(tp, GRIS_REFERENCIA),
-                                      width=0.5, hovertemplate=f"{tp}<br>%{{x}}: %{{y}} emitidas<extra></extra>"))
+                                      width=0.5, hovertemplate=f"{tp}<br>%{{x}}: %{{y}} alertas<extra></extra>"))
             fig6.add_trace(go.Scatter(x=meses6, y=pm["cerradas"], name="Cerradas", mode="lines+markers",
                                       line=dict(color="#2E9E6B", width=3), marker=dict(size=10, symbol="diamond"),
                                       hovertemplate="Cerradas<br>%{x}: %{y}<extra></extra>"))
-            fig6.update_layout(barmode="stack", height=380, margin=dict(t=30), xaxis_title="Mes de emisión",
+            fig6.update_layout(barmode="stack", height=380, margin=dict(t=30), xaxis_title="Mes del dato (capacidad: mes de emisión)",
                                yaxis_title="Alertas", legend_title_text="",
                                legend=dict(orientation="h", y=-0.25))
             fig6.update_xaxes(type="category")
