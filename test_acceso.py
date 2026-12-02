@@ -1,4 +1,9 @@
-"""Pruebas del acceso (login, contraseñas, bloqueo y permisos). Ejecutar:  pytest -q"""
+"""Pruebas del acceso (login, contraseñas, bloqueo y permisos). Ejecutar:  pytest -q
+
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+"""
 import os
 import tomllib
 

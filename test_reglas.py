@@ -1,4 +1,9 @@
-"""Casos de prueba del prototipo. Ejecutar:  pytest -q"""
+"""Casos de prueba del prototipo. Ejecutar:  pytest -q
+
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+"""
 import os
 
 import pandas as pd
@@ -681,3 +686,42 @@ def test_archivo_anomalo_genera_las_13_alertas_del_leeme(base):
     d = R.validar(pd.concat([base[R.COLUMNAS], nuevos["2_anomalo.csv"]], ignore_index=True))
     a = R.generar_alertas(d, R.CORTE_OFICIAL)
     assert (a["tipo"] == "Posible superación normativa").sum() == 2 and (a["tipo"] == "Revisión").sum() == 11
+
+
+# ---------------------------------------------------------------------------
+# Autores (una sola constante, usada en la app, los informes, el README y los encabezados)
+# ---------------------------------------------------------------------------
+LINEAS_AUTORES = [
+    "Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1",
+    "Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara",
+    "Profesora: Carolina Parodi",
+    "Año: 2026",
+]
+RAIZ_REPO = os.path.dirname(os.path.abspath(__file__))
+
+
+def test_constante_de_autores_exacta():
+    assert R.lineas_autores() == LINEAS_AUTORES
+    assert len(R.AUTORES["autores"]) == 5 and R.AUTORES["anio"] == 2026
+    assert all(linea.replace("  ", "") in R.autores_markdown() for linea in LINEAS_AUTORES)
+
+
+def test_encabezado_de_autores_en_cada_archivo_py():
+    import glob
+    for ruta in glob.glob(os.path.join(RAIZ_REPO, "*.py")):
+        doc = open(ruta, encoding="utf-8").read().split('"""')[1]
+        assert LINEAS_AUTORES[0] in doc and LINEAS_AUTORES[1] in doc, os.path.basename(ruta)
+        assert "Profesora: Carolina Parodi" in doc and "2026" in doc, os.path.basename(ruta)
+
+
+def test_autores_en_readme_y_autores_md():
+    for nombre in ("README.md", "AUTORES.md"):
+        texto = open(os.path.join(RAIZ_REPO, nombre), encoding="utf-8").read()
+        assert all(linea in texto for linea in LINEAS_AUTORES), nombre
+    assert open(os.path.join(RAIZ_REPO, "README.md"), encoding="utf-8").read().index("## Autores") < 200
+
+
+def test_autores_en_los_html_de_salida():
+    import informe as INF
+    assert all(linea in INF.html_dashboard([], [], []) for linea in LINEAS_AUTORES)
+    assert all(linea in INF._pie_autores() for linea in LINEAS_AUTORES)

@@ -1,6 +1,8 @@
 """
 Prototipo de monitoreo ambiental · Tranque El Torito
-Ingeniería Ambiental · UTEM · Sección 411 · Grupo 1
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
 
 Ejecutar:  streamlit run app.py
 
@@ -22,7 +24,8 @@ import almacen as A
 import informe as INF
 import reglas as R
 
-st.set_page_config(page_title="Monitoreo El Torito", page_icon="💧", layout="wide")
+st.set_page_config(page_title="Monitoreo El Torito", page_icon="💧", layout="wide",
+                   menu_items={"About": R.autores_markdown()})
 
 # Celdas coloreadas: el texto oscuro fijo (#1F2933) se lee sobre el fondo pastel en modo claro y oscuro
 COLOR_PRIORIDAD = {"Alta": "background-color:#fadbd8;color:#1F2933", "Media": "background-color:#fff1cc;color:#1F2933",
@@ -322,6 +325,8 @@ El rol se verifica en el servidor en cada acción: no basta con ocultar botones.
 """)
     st.caption("Alcance: datos históricos reales del seguimiento ambiental (marzo 2021 – septiembre 2022). La "
                "plataforma apoya el seguimiento, pero no evalúa oficialmente el cumplimiento normativo.")
+    st.divider()
+    st.caption("  \n".join(R.lineas_autores()))
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +385,7 @@ def pantalla_ingreso():
             else:
                 st.error("Usuario o contraseña incorrectos.")
     st.caption("Datos históricos reales (mar 2021 – sep 2022). No es un diagnóstico actual del tranque.")
+    st.caption("  \n".join(R.lineas_autores()))
 
 
 if not ss.get("cuenta"):
@@ -391,7 +397,10 @@ if not ss.get("cuenta"):
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### 💧 Monitoreo El Torito")
-    st.caption("Prototipo académico · Ingeniería Ambiental UTEM · Grupo 1")
+    st.caption(f"Grupo 1 · Sección 411 · UTEM {R.AUTORES['anio']}")
+    with st.expander("Autores"):
+        st.markdown("\n".join(f"- {n}" for n in R.AUTORES["autores"]))
+        st.caption(f"Profesora: {R.AUTORES['profesora']}  \n{R.AUTORES['institucion']}")
     with st.container(border=True):
         st.markdown(f"👤 **{ss['cuenta']['nombre']}**")
         st.caption(f"Usuario: {ss['usuario']} · Rol: **{ss['rol']}**")
@@ -1241,6 +1250,10 @@ with tabs[7]:
     k1v = R.k1(dv)
     resumen = [
         _fila("Fecha del informe", datetime.now().replace(microsecond=0), "", datetime.now().strftime("%d/%m/%Y %H:%M")),
+        _fila("Proyecto", R.AUTORES["institucion"]),
+        _fila("Autores", ", ".join(R.AUTORES["autores"])),
+        _fila("Profesora", R.AUTORES["profesora"]),
+        _fila("Año", R.AUTORES["anio"], "", str(R.AUTORES["anio"])),
         _fila("Generado por", f"{ss['cuenta']['nombre']} (usuario {ss['usuario']}) · rol {ss['rol']}"),
         _fila("Registros cargados", len(dv), "registros"),
         _fila("Registros simulados", int(registros["simulado"].sum()), "registros"),

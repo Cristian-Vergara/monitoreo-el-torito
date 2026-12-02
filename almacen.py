@@ -2,6 +2,10 @@
 Almacenamiento en SQLite: registros de agua, alertas, bitácora, equipos, configuración y cargas.
 La base se crea sola la primera vez con los datos reales de datos/torito_4_puntos.csv.
 
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+
 Migración automática: una base creada con una versión anterior se actualiza al conectar, sin perder datos
 (tablas nuevas con CREATE TABLE IF NOT EXISTS y columnas nuevas con ALTER TABLE si faltan).
 

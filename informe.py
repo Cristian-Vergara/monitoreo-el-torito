@@ -2,6 +2,10 @@
 Informe de salida: genera un Excel y un informe HTML con los resultados del momento,
 y el HTML descargable del dashboard.
 
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+
 Formato: en el HTML los números se muestran con coma decimal y punto de miles y las fechas como dd/mm/aaaa.
 En el Excel los números y las fechas se guardan como números y fechas (no como texto): Excel los muestra
 según la configuración regional del equipo.
@@ -147,6 +151,11 @@ th{background:#243b53;color:#fff} .nota{color:#52677c;font-size:12px}
 """
 
 
+def _pie_autores() -> str:
+    """Pie de página con los autores (desde la constante R.AUTORES)."""
+    return ('<hr><p class="nota autores">' + "<br>".join(escape(x) for x in R.lineas_autores()) + "</p>")
+
+
 def ajustar_figura(fig, titulo_archivo: str | None = None):
     """Formato común de los gráficos: coma decimal, punto de miles y fechas dd/mm/aaaa."""
     fig.update_layout(separators=",.")
@@ -222,6 +231,7 @@ Datos históricos reales (marzo 2021 a septiembre 2022); los registros marcados 
 <h2>7. Línea base (rangos de K9 a K11)</h2>{_tabla(base)}
 {sec_rangos}
 <h2>9. Evolución del sulfato</h2>{graf}
+{_pie_autores()}
 </body></html>"""
 
 
@@ -246,4 +256,5 @@ def html_dashboard(kpis: list, figuras: list, tablas: list, filtros: str = "", g
 <div class="kpis">{tarjetas}</div>
 {graficos}
 {tbl}
+{_pie_autores()}
 </body></html>"""

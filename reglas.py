@@ -1,6 +1,10 @@
 """
 Reglas del prototipo de monitoreo ambiental del tranque El Torito.
 
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+
 Este módulo no depende de Streamlit: contiene la validación de datos,
 la línea base, las alertas, los indicadores (KPI) y el cálculo de la
 matriz de impactos. Así se puede probar con pytest (test_reglas.py).
@@ -13,6 +17,29 @@ import unicodedata
 
 import numpy as np
 import pandas as pd
+
+# ---------------------------------------------------------------------------
+# Autores (UNA sola constante: la usan la pantalla de ingreso, la barra lateral, el menú «About», las
+# instrucciones, el informe HTML y el Excel; test_reglas.py verifica que los encabezados .py coincidan)
+# ---------------------------------------------------------------------------
+AUTORES = {
+    "institucion": "Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1",
+    "autores": ("Cristóbal Carreño", "Fernando Neculqueo", "Elliot Acevedo", "Benjamin Aballay", "Cristian Vergara"),
+    "profesora": "Carolina Parodi",
+    "anio": 2026,
+}
+
+
+def lineas_autores() -> list:
+    """Las cuatro líneas de autoría, tal como deben mostrarse."""
+    return [AUTORES["institucion"], "Autores: " + ", ".join(AUTORES["autores"]),
+            "Profesora: " + AUTORES["profesora"], f"Año: {AUTORES['anio']}"]
+
+
+def autores_markdown() -> str:
+    """Bloque Markdown para el menú «About», las instrucciones y los pies de página."""
+    return "**Monitoreo ambiental · Tranque El Torito**  \n" + "  \n".join(lineas_autores())
+
 
 # ---------------------------------------------------------------------------
 # Constantes del proyecto (fuente: informe del grupo y RCA N.º 02/2020)

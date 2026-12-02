@@ -2,6 +2,10 @@
 Crea una cuenta para la plataforma e imprime el bloque TOML listo para pegar en
 .streamlit/secrets.toml (local) o en "Secrets" de Streamlit Cloud.
 
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+
 Ejecutar desde la carpeta del proyecto:
     py crear_usuario.py          (o  .venv\\Scripts\\python.exe crear_usuario.py)
 

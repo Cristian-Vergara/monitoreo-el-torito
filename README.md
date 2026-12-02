@@ -1,8 +1,14 @@
 # Prototipo de monitoreo ambiental · Tranque de relaves El Torito
 
-Ingeniería Ambiental · UTEM · Sección 411 · Grupo 1
-Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
-Profesora: Carolina Parodi
+## Autores
+
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1  
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara  
+Profesora: Carolina Parodi  
+Año: 2026
+
+(Ver también [AUTORES.md](AUTORES.md). En la aplicación, los autores aparecen en la pantalla de ingreso, en la
+barra lateral, en el menú ⋮ → *About*, al final de las instrucciones de uso y en los informes de salida.)
 
 Aplicación web (Python + Streamlit) que hace el **seguimiento y control** de las variables ambientales
 propuestas en el informe del proyecto: **pH, conductividad eléctrica y sulfato** en cuatro puntos de

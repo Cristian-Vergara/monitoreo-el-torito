@@ -1,6 +1,10 @@
 """
 Acceso a la plataforma: cuentas de usuario, contraseñas cifradas, permisos por rol y bloqueo por intentos.
 
+Ingeniería Ambiental · Universidad Tecnológica Metropolitana (UTEM) · Sección 411 · Grupo 1
+Autores: Cristóbal Carreño, Fernando Neculqueo, Elliot Acevedo, Benjamin Aballay, Cristian Vergara
+Profesora: Carolina Parodi · Año: 2026
+
 No depende de Streamlit (se prueba con pytest). Las cuentas se definen en los Secrets de Streamlit
 (.streamlit/secrets.toml en local, "Secrets" en Streamlit Cloud), no en la base de datos:
 
