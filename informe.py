@@ -185,7 +185,7 @@ def figura_sulfato(serie_sulfato: pd.DataFrame, limite: float = R.LIMITE_SULFATO
 
 
 def html(resumen: list, mt, mp, alertas, kpi, base, serie_sulfato: pd.DataFrame, corte, equipos=None,
-         rangos=None, limite: float = R.LIMITE_SULFATO_ET0F) -> str:
+         rangos=None, limite: float = R.LIMITE_SULFATO_ET0F, generado_por: str = "") -> str:
     fig = figura_sulfato(serie_sulfato, limite)
     graf = fig.to_html(full_html=False, include_plotlyjs=True,   # autocontenido: el gráfico se ve sin internet
                        config=config_grafico(f"sulfato_el_torito_{datetime.now():%Y%m%d}"))
@@ -208,7 +208,7 @@ def html(resumen: list, mt, mp, alertas, kpi, base, serie_sulfato: pd.DataFrame,
 <title>Informe de salida · Monitoreo El Torito</title>
 <style>{ESTILO}</style></head><body>
 <h1>Informe de salida · Monitoreo ambiental del tranque El Torito</h1>
-<p class="nota">Generado el {datetime.now():%d/%m/%Y %H:%M} por el prototipo académico. Línea base con datos hasta {pd.Timestamp(corte):%d/%m/%Y}.
+<p class="nota">Generado el {datetime.now():%d/%m/%Y %H:%M}{(" por " + escape(generado_por)) if generado_por else ""} con el prototipo académico. Línea base con datos hasta {pd.Timestamp(corte):%d/%m/%Y}.
 Datos históricos reales (marzo 2021 a septiembre 2022); los registros marcados como simulados son de demostración. Una alerta indica revisión, no incumplimiento.</p>
 <p class="noprint nota">Para guardarlo como PDF: Imprimir → Guardar como PDF.</p>
 <h2>1. Resumen</h2><table class="res">{res}</table>
@@ -225,7 +225,7 @@ Datos históricos reales (marzo 2021 a septiembre 2022); los registros marcados 
 </body></html>"""
 
 
-def html_dashboard(kpis: list, figuras: list, tablas: list, filtros: str = "") -> str:
+def html_dashboard(kpis: list, figuras: list, tablas: list, filtros: str = "", generado_por: str = "") -> str:
     """HTML autocontenido del dashboard: KPIs (etiqueta, valor, subtítulo, ayuda), gráficos (título, figura, archivo PNG)
     y tablas (título, DataFrame). El primer gráfico incluye plotly.js para verse sin internet."""
     tarjetas = "".join(f"<div class='kpi'><div class='et'>{escape(e)}</div><div class='v'>{escape(v)}</div>"
@@ -242,7 +242,7 @@ def html_dashboard(kpis: list, figuras: list, tablas: list, filtros: str = "") -
 <title>Dashboard · Monitoreo El Torito</title><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>{ESTILO}</style></head><body>
 <h1>Dashboard · Monitoreo ambiental del tranque El Torito</h1>
-<p class="nota">Generado el {datetime.now():%d/%m/%Y %H:%M}. {escape(filtros)}</p>
+<p class="nota">Generado el {datetime.now():%d/%m/%Y %H:%M}{(" por " + escape(generado_por)) if generado_por else ""}. {escape(filtros)}</p>
 <div class="kpis">{tarjetas}</div>
 {graficos}
 {tbl}

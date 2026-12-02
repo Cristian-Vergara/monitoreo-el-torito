@@ -8,8 +8,8 @@ Este archivo solo dibuja la interfaz: la lógica está en reglas.py (cálculos) 
 """
 from __future__ import annotations
 
-import os
 import re
+import time as reloj
 from datetime import date, datetime, time
 
 import pandas as pd
@@ -17,6 +17,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+import acceso as AC
 import almacen as A
 import informe as INF
 import reglas as R
@@ -36,33 +37,6 @@ GRIS_REFERENCIA = "#7B8DA0"   # línea y texto del corte: legible sobre fondo cl
 SEPARADOR_OTROS = "── Otros parámetros (solo visualización) ──"
 PUNTO_BASE = "Base de datos"   # "punto" de las alertas de capacidad
 
-# ---------------------------------------------------------------------------
-# Acceso (sitio seguro): si se define APP_PASSWORD en secrets o variables de entorno,
-# la aplicación pide contraseña antes de mostrar los datos.
-# ---------------------------------------------------------------------------
-def _clave_configurada():
-    try:
-        if "APP_PASSWORD" in st.secrets:
-            return str(st.secrets["APP_PASSWORD"])
-    except Exception:
-        pass
-    return os.environ.get("APP_PASSWORD")
-
-
-clave = _clave_configurada()
-if clave and not st.session_state.get("acceso_ok"):
-    st.title("Monitoreo ambiental · Tranque El Torito")
-    with st.form("login"):
-        intento = st.text_input("Contraseña de acceso", type="password")
-        if st.form_submit_button("Ingresar"):
-            if intento == clave:
-                st.session_state["acceso_ok"] = True
-                st.rerun()
-            else:
-                st.error("Contraseña incorrecta.")
-    st.stop()
-
-
 @st.cache_resource
 def conexion():
     return A.conectar()
@@ -74,8 +48,46 @@ con = conexion()
 # Estado de la sesión (la configuración oficial NO vive aquí: está en la tabla "configuracion")
 # ---------------------------------------------------------------------------
 ss = st.session_state
-ss.setdefault("usuario", "Grupo 1")
-ss.setdefault("rol", "Encargado ambiental")
+
+
+@st.cache_resource
+def control_intentos() -> AC.ControlIntentos:
+    """Contador de intentos fallidos compartido por todas las sesiones del servidor."""
+    return AC.ControlIntentos()
+
+
+def cuentas_configuradas():
+    try:
+        return AC.leer_cuentas(st.secrets)
+    except Exception:  # noqa: BLE001 — sin archivo de secrets
+        return {}, []
+
+
+CUENTAS, ERRORES_CUENTAS = cuentas_configuradas()
+
+
+def cerrar_sesion(detalle: str = "Cierre de sesión por el usuario", aviso: str = "Sesión cerrada."):
+    cuenta = ss.get("cuenta")
+    if cuenta:
+        A.registrar(con, cuenta["usuario"], cuenta["rol"], "Cierre de sesión", detalle)
+    ss.clear()
+    ss["aviso_ingreso"] = aviso
+
+
+# Sesión: el usuario y el rol salen SIEMPRE de la cuenta (no hay ningún widget que los cambie). Se vuelven a
+# tomar de los Secrets en cada ejecución: si la cuenta se borra o cambia de rol, se aplica de inmediato.
+if ss.get("cuenta"):
+    _cta = CUENTAS.get(ss["cuenta"]["usuario"])
+    if _cta is None:
+        cerrar_sesion("Cuenta eliminada de los Secrets", "Su cuenta ya no existe. Ingrese con otra cuenta.")
+    elif AC.sesion_expirada(ss.get("ultima_actividad"), reloj.time()):
+        cerrar_sesion("Cierre por inactividad (30 minutos)",
+                      "Su sesión se cerró tras 30 minutos sin actividad. Vuelva a ingresar.")
+    else:
+        ss["cuenta"] = {k: _cta[k] for k in ("usuario", "nombre", "rol")}
+        ss["ultima_actividad"] = reloj.time()
+ss["usuario"] = ss["cuenta"]["usuario"] if ss.get("cuenta") else None
+ss["rol"] = ss["cuenta"]["rol"] if ss.get("cuenta") else None
 ss.setdefault("ajustes", {})
 ss.setdefault("upl_n", 0)      # clave dinámica del cargador de archivos
 ss.setdefault("camp_n", 0)     # clave dinámica de la tabla de campaña
@@ -84,11 +96,11 @@ ss.setdefault("eq_vcpu", 2)
 
 
 def puede_configurar() -> bool:
-    return ss.get("rol") in ("Encargado ambiental", "Administrador")
+    return AC.puede(ss.get("rol"), "configurar")
 
 
 def es_admin() -> bool:
-    return ss.get("rol") == "Administrador"
+    return AC.puede(ss.get("rol"), "configurar_capacidad")
 
 
 def fmt(x, dec=1, suf=""):
@@ -193,7 +205,7 @@ def corregir_valor(id_registro: int):
     """Callback del botón Corregir: toma el nuevo valor y el motivo del estado de los widgets."""
     nv = ss.get(f"corr_nv_{id_registro}")
     motivo = (ss.get("corr_motivo") or "").strip()
-    if ss["rol"] not in ("Operador", "Administrador") or not motivo:
+    if not AC.puede(ss.get("rol"), "cargar_datos") or not motivo:
         return
     try:
         A.actualizar_valor(con, int(id_registro), float(nv), ss["usuario"], ss["rol"], motivo)
@@ -205,6 +217,8 @@ def corregir_valor(id_registro: int):
 
 
 def restablecer_puntajes():
+    if not puede_configurar():
+        return
     ss["ajustes"] = {}
     for _k in [k for k in list(ss.keys()) if re.fullmatch(r"[med]_[TR]\d+", str(k))]:
         del ss[_k]
@@ -254,7 +268,12 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 **matriz de impactos ambientales** con los datos ingresados.
 
 #### 1. Antes de empezar
-- En la barra lateral escriba su **usuario** y elija su **rol**. Cada acción queda en la bitácora con ese nombre.
+- **Ingreso**: escriba su **usuario** (no distingue mayúsculas) y su **contraseña**. El rol viene de su cuenta y no se
+  puede cambiar dentro de la aplicación. Tras {AC.MAX_INTENTOS} intentos fallidos seguidos el usuario queda bloqueado
+  {AC.BLOQUEO_SEG // 60} minutos, y tras {AC.INACTIVIDAD_SEG // 60} minutos sin actividad se vuelve a pedir el ingreso.
+  Su nombre, usuario y rol se ven en la barra lateral, con el botón **Cerrar sesión**. Cada acción queda en la
+  bitácora con su usuario (también los ingresos, cierres e intentos fallidos).
+- Las cuentas las crea el administrador de la plataforma (en los Secrets de Streamlit; ver README).
 - **Línea base con datos hasta** (fecha oficial: {R.fmt_fecha(R.CORTE_OFICIAL, hora=False)}) y **margen de tolerancia**
   son parte de la **configuración oficial**, guardada en la base y compartida por todos los usuarios, junto con el
   límite de sulfato, los umbrales de la matriz y la capacidad de la base. Solo el Encargado ambiental y el
@@ -293,9 +312,11 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 #### 4. Roles
 | Rol | Puede |
 |---|---|
-| Operador | Cargar archivos, ingresar campañas y corregir datos. Ve la configuración, sin cambiarla |
-| Encargado ambiental | Revisar, registrar acciones y cerrar alertas; cambiar y guardar margen, línea base, límite, umbrales y equipos |
-| Administrador | Todo lo anterior y la capacidad y los rangos de uso de la base de datos |
+| Operador | Cargar archivos, ingresar campañas y corregir datos. Ve las alertas y la configuración, sin gestionarlas ni cambiarlas |
+| Encargado ambiental | Revisar, registrar acciones y cerrar alertas; cambiar y guardar margen, línea base, límite, umbrales, puntajes y equipos. No carga ni corrige datos |
+| Administrador | Todo lo anterior, incluida la carga de datos, y la capacidad y los rangos de uso de la base de datos |
+
+El rol se verifica en el servidor en cada acción: no basta con ocultar botones.
 
 **Modo oscuro**: menú ⋮ (arriba a la derecha) → *Settings* → *Light*, *Dark* o *System*.
 """)
@@ -304,25 +325,88 @@ La plataforma hace el **seguimiento y control** de las variables ambientales del
 
 
 # ---------------------------------------------------------------------------
+# Pantalla de ingreso: sin sesión no se muestra ningún dato
+# ---------------------------------------------------------------------------
+def _minutos(seg: float) -> int:
+    return max(1, int(-(-seg // 60)))
+
+
+def pantalla_ingreso():
+    st.title("Monitoreo ambiental · Tranque El Torito")
+    st.caption("Prototipo académico · Ingeniería Ambiental UTEM · Sección 411 · Grupo 1")
+    if not CUENTAS:
+        st.error("**No hay cuentas de usuario configuradas**, por lo que la plataforma no puede abrirse.\n\n"
+                 "- **En su computador**: copie `.streamlit/secrets.toml.ejemplo` como `.streamlit/secrets.toml` "
+                 "(trae tres cuentas de demostración) y vuelva a cargar la página.\n"
+                 "- **En Streamlit Cloud**: pegue las cuentas en *Settings → Secrets*.\n"
+                 "- Para crear una cuenta: `py crear_usuario.py` (ver README).")
+        if ERRORES_CUENTAS:
+            st.warning("Cuentas con errores en los Secrets:\n\n" + "\n".join(f"- {e}" for e in ERRORES_CUENTAS))
+        st.stop()
+    if ERRORES_CUENTAS:
+        st.warning(f"{len(ERRORES_CUENTAS)} problema(s) en las cuentas de los Secrets: esas cuentas no pueden "
+                   "ingresar. El administrador debe revisarlas.")
+    _, centro, _ = st.columns([1, 1.4, 1])
+    with centro:
+        if ss.get("aviso_ingreso"):
+            st.info(ss.pop("aviso_ingreso"))
+        with st.form("ingreso", clear_on_submit=True):
+            st.markdown("#### Ingreso")
+            usuario_in = st.text_input("Usuario", key="ingreso_usuario", autocomplete="username")
+            clave_in = st.text_input("Contraseña", type="password", key="ingreso_clave",
+                                     autocomplete="current-password")
+            enviar = st.form_submit_button("Ingresar", type="primary", width="stretch")
+        if st.button("📖 Instrucciones de uso", width="stretch", key="instrucciones_ingreso"):
+            instrucciones()
+        if enviar:
+            control = control_intentos()
+            intentado = AC.normalizar_usuario(usuario_in) or "(vacío)"
+            resultado, cuenta = AC.autenticar(CUENTAS, usuario_in, clave_in, control)
+            if resultado == "ok":
+                ss.clear()
+                ss["cuenta"] = {k: cuenta[k] for k in ("usuario", "nombre", "rol")}
+                ss["ultima_actividad"] = reloj.time()
+                A.registrar(con, cuenta["usuario"], cuenta["rol"], "Inicio de sesión", f"Ingreso de {cuenta['nombre']}")
+                st.rerun()
+            A.registrar(con, "—", "—", "Intento fallido", f"Usuario intentado: «{intentado}»"
+                        + (" (usuario bloqueado)" if resultado == "bloqueado" else ""))
+            if resultado == "bloqueado_ahora":
+                A.registrar(con, "—", "—", "Bloqueo por intentos fallidos",
+                            f"Usuario «{intentado}» bloqueado {AC.BLOQUEO_SEG // 60} minutos tras "
+                            f"{AC.MAX_INTENTOS} intentos fallidos")
+            if resultado in ("bloqueado", "bloqueado_ahora"):
+                st.error(f"Por seguridad, el usuario quedó bloqueado tras {AC.MAX_INTENTOS} intentos fallidos. "
+                         f"Intente nuevamente en {_minutos(control.segundos_bloqueo(intentado))} minuto(s).")
+            else:
+                st.error("Usuario o contraseña incorrectos.")
+    st.caption("Datos históricos reales (mar 2021 – sep 2022). No es un diagnóstico actual del tranque.")
+
+
+if not ss.get("cuenta"):
+    pantalla_ingreso()
+    st.stop()
+
+# ---------------------------------------------------------------------------
 # Barra lateral
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.markdown("### 💧 Monitoreo El Torito")
     st.caption("Prototipo académico · Ingeniería Ambiental UTEM · Grupo 1")
+    with st.container(border=True):
+        st.markdown(f"👤 **{ss['cuenta']['nombre']}**")
+        st.caption(f"Usuario: {ss['usuario']} · Rol: **{ss['rol']}**")
+        st.button("Cerrar sesión", width="stretch", on_click=cerrar_sesion, key="cerrar_sesion")
     if st.button("📖 Instrucciones de uso", width="stretch"):
         instrucciones()
-    st.text_input("Usuario", key="usuario")
-    st.selectbox("Rol", ["Operador", "Encargado ambiental", "Administrador"], key="rol")
     st.divider()
     st.markdown("**Parámetros de las alertas** (configuración oficial)")
-    st.date_input("Línea base con datos hasta", key="cfg_corte", format="DD/MM/YYYY",
-                  disabled=not puede_configurar(),
-                  help="Se calcula el rango histórico con los datos reales hasta esta fecha y se evalúan las "
-                       f"mediciones posteriores. Fecha oficial: {R.fmt_fecha(R.CORTE_OFICIAL, hora=False)}.")
-    st.slider("Margen de tolerancia sobre el rango (%)", 0, 50, key="cfg_margen",
-              disabled=not puede_configurar(),
-              help="Amplía el rango histórico en este porcentaje de su ancho para evitar alertas por variaciones pequeñas.")
     if puede_configurar():
+        st.date_input("Línea base con datos hasta", key="cfg_corte", format="DD/MM/YYYY",
+                      help="Se calcula el rango histórico con los datos reales hasta esta fecha y se evalúan las "
+                           f"mediciones posteriores. Fecha oficial: {R.fmt_fecha(R.CORTE_OFICIAL, hora=False)}.")
+        st.slider("Margen de tolerancia sobre el rango (%)", 0, 50, key="cfg_margen",
+                  help="Amplía el rango histórico en este porcentaje de su ancho para evitar alertas por "
+                       "variaciones pequeñas.")
         st.button("Restablecer línea base y margen", width="stretch", on_click=restablecer_cfg,
                   args=(["corte_linea_base", "margen_pct"],),
                   help=f"Carga los valores oficiales ({R.fmt_fecha(R.CORTE_OFICIAL, hora=False)} y 10 %); "
@@ -338,6 +422,8 @@ with st.sidebar:
                        "capacidad) y deja una sola entrada en la bitácora.")
         st.button("Descartar cambios", width="stretch", disabled=not pendientes, on_click=descartar_configuracion)
     else:
+        st.caption(f"Línea base con datos hasta **{pd.Timestamp(CORTE):%d/%m/%Y}** · Margen de tolerancia "
+                   f"**{R.fmt_num(MARGEN)} %**")
         st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar la configuración oficial.")
     if ss.get("cfg_error"):
         st.error("No se guardó la configuración: " + ss.pop("cfg_error"))
@@ -479,10 +565,9 @@ tabs = st.tabs(["📥 Datos de ingreso", "📈 Dashboard", "🧪 Calidad de dato
 # ---------------------------------------------------------------------------
 with tabs[0]:
     st.subheader("Datos de calidad de agua")
-    puede_cargar = ss["rol"] in ("Operador", "Administrador")
+    puede_cargar = AC.puede(ss["rol"], "cargar_datos")
     if not puede_cargar:
-        st.info("La carga de archivos y el ingreso de campañas corresponden al Operador o al Administrador "
-                "(elija ese rol en la barra lateral).")
+        st.info("La carga de archivos y el ingreso de campañas corresponden al Operador o al Administrador.")
     else:
         col_a, col_b = st.columns([1, 1], gap="large")
         # ---------------- Carga de uno o varios archivos ----------------
@@ -513,9 +598,9 @@ with tabs[0]:
                              f"{fmt(int((~chequeo['valido']).sum()), 0)} inválidos")
                     tabla(chequeo[["archivo", "fecha", "punto", "parametro", "valor", "unidad", "valido", "motivo"]],
                           height=240)
-                    if st.button("Agregar a la base", type="primary"):
+                    if st.button("Agregar a la base", type="primary") and puede_cargar:
                         for nombre, df in nuevos.items():
-                            A.insertar_con_carga(con, df, ss["usuario"], f"Archivo: {nombre}")
+                            A.insertar_con_carga(con, df, ss["usuario"], f"Archivo: {nombre}", rol=ss["rol"])
                             A.registrar(con, ss["usuario"], ss["rol"], "Carga de archivo",
                                         f"{nombre}: {len(df)} registros")
                         ss["msg"] = (f"Se agregaron {fmt(n_nuevos, 0)} registros desde {len(nuevos)} archivo(s). "
@@ -551,10 +636,11 @@ with tabs[0]:
             if ss.get("camp_resultado"):
                 st.success(ss["camp_resultado"])
             if st.button("Guardar campaña", type="primary", disabled=nuevos_c.empty,
-                         help="Se ignoran las filas sin valor."):
+                         help="Se ignoran las filas sin valor.") and puede_cargar:
                 chequeo_c = R.validar(pd.concat([registros[R.COLUMNAS], nuevos_c], ignore_index=True)).tail(len(nuevos_c))
                 invalidos_c = int((~chequeo_c["valido"]).sum())
-                A.insertar_con_carga(con, nuevos_c, ss["usuario"], f"Campaña: {punto_c}, {momento:%d/%m/%Y %H:%M}")
+                A.insertar_con_carga(con, nuevos_c, ss["usuario"], f"Campaña: {punto_c}, {momento:%d/%m/%Y %H:%M}",
+                                     rol=ss["rol"])
                 A.registrar(con, ss["usuario"], ss["rol"], "Ingreso de campaña",
                             f"Campaña: {punto_c}, {momento:%d/%m/%Y %H:%M}, {len(nuevos_c)} parámetros "
                             f"({'simulado' if sim_c else 'real'})")
@@ -749,6 +835,7 @@ with tabs[1]:
     dash_html = INF.html_dashboard(
         KPIS,
         figuras_dash, [("Tendencias del período", tend)],
+        generado_por=f"{ss['cuenta']['nombre']} ({ss['usuario']}, {ss['rol']})",
         filtros=f"Parámetro: {param_sel} · Puntos: {', '.join(puntos_sel) or '—'} · Línea base hasta "
                 f"{pd.Timestamp(CORTE):%d/%m/%Y} · Margen {R.fmt_num(MARGEN)} %")
     st.download_button("⬇️ Descargar dashboard (HTML)", dash_html.encode("utf-8"),
@@ -812,9 +899,10 @@ with tabs[3]:
                    "rango Estable). Las alertas antiguas, emitidas sin rango guardado, muestran «—».")
 
         st.markdown("**Gestionar una alerta**")
-        puede_gestionar = ss["rol"] in ("Encargado ambiental", "Administrador")
+        puede_gestionar = AC.puede(ss["rol"], "gestionar_alertas")
         if not puede_gestionar:
-            st.info("Para gestionar alertas, seleccione el rol Encargado ambiental o Administrador.")
+            st.info("La revisión, la acción y el cierre de alertas corresponden al Encargado ambiental o al "
+                    "Administrador. Puede consultar la ficha de cada alerta.")
         etiquetas = {r.id: f"{r.id} · {r.tipo} · {r.punto} · {r.parametro} · {R.fmt_fecha(r.fecha_dato, False)} · {r.estado}"
                      for r in ver.itertuples()}
         if ss.get("alerta_sel") not in etiquetas:
@@ -831,34 +919,38 @@ with tabs[3]:
                 "Dato simulado": "Sí ⚠️" if a["simulado"] else "No",
             }
             st.table(pd.DataFrame(list(ficha_a.items()), columns=["Campo", "Alerta seleccionada"]).set_index("Campo"))
-            g1, g2, g3 = st.columns(3)
-            with g1.form("revisar"):
-                st.markdown("**1. Revisión**")
-                resp = st.text_input("Responsable", value=a["responsable"] or ss["usuario"])
-                dec = st.radio("Decisión", ["Confirmada: requiere acción", "Descartada: falso positivo"])
-                if st.form_submit_button("Guardar revisión", disabled=not puede_gestionar or a["estado"] != "Abierta"):
-                    A.revisar_alerta(con, a["id"], resp, dec, ss["usuario"], ss["rol"])
-                    st.rerun()
-            with g2.form("accion"):
-                st.markdown("**2. Acción**")
-                ejemplo = ("Ej.: solicitar ampliar el plan de la base de datos" if a["tipo"] == R.TIPO_CAPACIDAD
-                           else "Ej.: solicitar remuestreo del Pozo 8/A y revisar el dren")
-                acc = st.text_area("Acción decidida", placeholder=ejemplo)
-                if st.form_submit_button("Registrar acción", disabled=not puede_gestionar or a["estado"] != "Revisada"):
-                    if acc.strip():
-                        A.accion_alerta(con, a["id"], acc, ss["usuario"], ss["rol"])
+            if puede_gestionar:
+                g1, g2, g3 = st.columns(3)
+                with g1.form("revisar"):
+                    st.markdown("**1. Revisión**")
+                    resp = st.text_input("Responsable", value=a["responsable"] or ss["usuario"])
+                    dec = st.radio("Decisión", ["Confirmada: requiere acción", "Descartada: falso positivo"])
+                    if st.form_submit_button("Guardar revisión", disabled=a["estado"] != "Abierta") \
+                            and puede_gestionar:
+                        A.revisar_alerta(con, a["id"], resp, dec, ss["usuario"], ss["rol"])
                         st.rerun()
-                    else:
-                        st.error("Describa la acción.")
-            with g3.form("cerrar"):
-                st.markdown("**3. Comprobación y cierre**")
-                ver_txt = st.text_area("Cómo se verificó el resultado", placeholder="Ej.: la medición siguiente volvió al rango")
-                if st.form_submit_button("Cerrar alerta", disabled=not puede_gestionar or a["estado"] != "Acción registrada"):
-                    if ver_txt.strip():
-                        A.cerrar_alerta(con, a["id"], ver_txt, ss["usuario"], ss["rol"])
-                        st.rerun()
-                    else:
-                        st.error("La verificación es obligatoria para cerrar.")
+                with g2.form("accion"):
+                    st.markdown("**2. Acción**")
+                    ejemplo = ("Ej.: solicitar ampliar el plan de la base de datos" if a["tipo"] == R.TIPO_CAPACIDAD
+                               else "Ej.: solicitar remuestreo del Pozo 8/A y revisar el dren")
+                    acc = st.text_area("Acción decidida", placeholder=ejemplo)
+                    if st.form_submit_button("Registrar acción", disabled=a["estado"] != "Revisada") \
+                            and puede_gestionar:
+                        if acc.strip():
+                            A.accion_alerta(con, a["id"], acc, ss["usuario"], ss["rol"])
+                            st.rerun()
+                        else:
+                            st.error("Describa la acción.")
+                with g3.form("cerrar"):
+                    st.markdown("**3. Comprobación y cierre**")
+                    ver_txt = st.text_area("Cómo se verificó el resultado", placeholder="Ej.: la medición siguiente volvió al rango")
+                    if st.form_submit_button("Cerrar alerta", disabled=a["estado"] != "Acción registrada") \
+                            and puede_gestionar:
+                        if ver_txt.strip():
+                            A.cerrar_alerta(con, a["id"], ver_txt, ss["usuario"], ss["rol"])
+                            st.rerun()
+                        else:
+                            st.error("La verificación es obligatoria para cerrar.")
     m1, m2 = st.columns(2)
     m1.metric("K2 · tiempo de respuesta (h)", fmt(k2, 2), border=True,
               help="Horas promedio entre la emisión de la alerta y el registro de la acción.")
@@ -872,15 +964,16 @@ with tabs[3]:
     tabla(rangos, decimales={c: 2 for c in rangos.columns if "Rango" in c or "histórico" in c})
 
     with st.expander("⚙️ Configuración oficial de las alertas (guardada en la base)"):
-        st.number_input("Límite de sulfato en ET-0F (mg/L, RCA N.º 02/2020)", min_value=1.0, step=10.0,
-                        key="cfg_limite", disabled=not puede_configurar(), format="%g")
-        st.caption("La fecha de corte y el margen se cambian en la barra lateral. Los cambios se aplican al "
-                   "presionar «💾 Guardar configuración».")
-        aviso_pendientes(R.CLAVES_ALERTAS, "cfg_guardar_alertas")
         if puede_configurar():
+            st.number_input("Límite de sulfato en ET-0F (mg/L, RCA N.º 02/2020)", min_value=1.0, step=10.0,
+                            key="cfg_limite", format="%g")
+            st.caption("La fecha de corte y el margen se cambian en la barra lateral. Los cambios se aplican al "
+                       "presionar «💾 Guardar configuración».")
+            aviso_pendientes(R.CLAVES_ALERTAS, "cfg_guardar_alertas")
             st.button("Restablecer línea base, margen y límite", on_click=restablecer_cfg, args=(R.CLAVES_ALERTAS,))
         else:
-            st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar estos valores.")
+            st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar estos valores. "
+                       "Valores vigentes:")
         ct = A.leer_config_tabla(con)
         ct["modificado_el"] = pd.to_datetime(ct["modificado_el"], errors="coerce")
         ct["valor"] = [A._mostrar(k, v) for k, v in zip(ct["clave"], ct["valor"])]
@@ -940,7 +1033,7 @@ with tabs[4]:
             b_eq1, b_eq2 = st.columns([1, 1])
             if b_eq2.button("↺ Restablecer equipos iniciales", help="Pide confirmación. Queda en la bitácora."):
                 confirmar_restablecer_equipos()
-            if b_eq1.button("Guardar equipos", type="primary", disabled=not cambio_pend):
+            if b_eq1.button("Guardar equipos", type="primary", disabled=not cambio_pend) and puede_configurar():
                 if errores_eq:
                     st.error("No se guardaron los equipos:\n\n" + "\n".join(f"- {e}" for e in errores_eq))
                 else:
@@ -961,7 +1054,6 @@ with tabs[4]:
 
     with st.expander("Umbrales para calcular la magnitud M (configuración oficial, guardada en la base)"):
         x1, x2, x3 = st.columns(3)
-        dis = not puede_configurar()
         etiquetas_u = [
             (x1, "ph_u1", "T1: pH bajo el cual M = 2", 0.1), (x1, "ph_u2", "T1: pH bajo el cual M = 3", 0.1),
             (x2, "pozo_u1", "T2: veces el agua natural sobre la cual M = 2", 0.1),
@@ -975,13 +1067,15 @@ with tabs[4]:
             (x3, "vcpu_u1", "R5–R7: vCPU sobre las cuales M = 2", 1.0),
             (x3, "vcpu_u2", "R5–R7: vCPU sobre las cuales M = 3", 1.0),
         ]
-        for col, k, etq, paso in etiquetas_u:
-            col.number_input(etq, step=paso, key="cfg_u_" + k, disabled=dis, format="%g")
-        aviso_pendientes(R.CLAVES_UMBRALES, "cfg_guardar_umbrales")
         if puede_configurar():
+            for col, k, etq, paso in etiquetas_u:
+                col.number_input(etq, step=paso, key="cfg_u_" + k, format="%g")
+            aviso_pendientes(R.CLAVES_UMBRALES, "cfg_guardar_umbrales")
             st.button("Restablecer umbrales", on_click=restablecer_cfg, args=(R.CLAVES_UMBRALES,))
         else:
             st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden cambiar los umbrales.")
+            st.table(pd.DataFrame([(etq, R.fmt_num(cfg["u_" + k])) for _, k, etq, _ in etiquetas_u],
+                                  columns=["Umbral", "Valor vigente"]).set_index("Umbral"))
         st.caption(f"Referencias: agua natural del acuífero ≈ 200 mg/L de sulfato y límite de {R.fmt_num(LIMITE)} mg/L "
                    "en ET-0F (RCA N.º 02/2020). Los cortes de pH y de las razones son criterio del grupo.")
 
@@ -994,11 +1088,13 @@ with tabs[4]:
         ne = y3.selectbox("E", [1, 2, 3], index=int(actual["E"]) - 1, key=f"e_{fila}")
         nd = y4.selectbox("D", [1, 2, 3], index=int(actual["D"]) - 1, key=f"d_{fila}")
         b1, b2 = st.columns(2)
-        if b1.button("Aplicar ajuste"):
+        if not puede_configurar():
+            st.caption("🔒 Solo el Encargado ambiental o el Administrador pueden ajustar puntajes.")
+        if b1.button("Aplicar ajuste", disabled=not puede_configurar()) and puede_configurar():
             ss["ajustes"][fila] = {"M": nm, "E": ne, "D": nd}
             A.registrar(con, ss["usuario"], ss["rol"], "Ajuste de matriz", f"{fila}: M{nm} E{ne} D{nd}")
             st.rerun()
-        b2.button("Restablecer todos los puntajes", on_click=restablecer_puntajes)
+        b2.button("Restablecer todos los puntajes", on_click=restablecer_puntajes, disabled=not puede_configurar())
 
     st.markdown("### Matriz principal: impactos del tranque (T1–T12)")
     st.dataframe(estilo_matriz(mt), width="stretch", hide_index=True, height=36 * (len(mt) + 1) + 4)
@@ -1114,21 +1210,21 @@ with tabs[6]:
               decimales={"MB antes": 3, "MB después": 3, "Crecimiento (kB)": 1})
 
     st.markdown("**Capacidad contratada y rangos de uso** (configuración oficial)")
-    k1c, k2c, k3c = st.columns(3)
-    dis_cap = not es_admin()
-    k1c.number_input("Capacidad contratada (MB)", min_value=0.01, step=50.0, format="%g", key="cfg_capacidad_mb",
-                     disabled=dis_cap, help="Por defecto 500 MB (referencia de un plan gratuito en la nube). "
-                     "Para probar la alerta, bájela por ejemplo a 0,25 MB y guarde.")
-    k2c.number_input("Inicio del rango Alerta (%)", min_value=1.0, max_value=99.0, step=5.0, format="%g",
-                     key="cfg_cap_alerta_pct", disabled=dis_cap)
-    k3c.number_input("Inicio del rango Crítico (%)", min_value=1.0, max_value=100.0, step=5.0, format="%g",
-                     key="cfg_cap_critico_pct", disabled=dis_cap)
     if es_admin():
+        k1c, k2c, k3c = st.columns(3)
+        k1c.number_input("Capacidad contratada (MB)", min_value=0.01, step=50.0, format="%g", key="cfg_capacidad_mb",
+                         help="Por defecto 500 MB (referencia de un plan gratuito en la nube). "
+                         "Para probar la alerta, bájela por ejemplo a 0,25 MB y guarde.")
+        k2c.number_input("Inicio del rango Alerta (%)", min_value=1.0, max_value=99.0, step=5.0, format="%g",
+                         key="cfg_cap_alerta_pct")
+        k3c.number_input("Inicio del rango Crítico (%)", min_value=1.0, max_value=100.0, step=5.0, format="%g",
+                         key="cfg_cap_critico_pct")
         aviso_pendientes(R.CLAVES_CAPACIDAD, "cfg_guardar_capacidad")
         st.button("Restablecer capacidad y rangos por defecto (500 MB, 70 %, 90 %)", on_click=restablecer_cfg,
                   args=(R.CLAVES_CAPACIDAD,))
     else:
-        st.caption("🔒 Solo el Administrador puede cambiar la capacidad y los rangos de uso.")
+        st.caption(f"Capacidad {fmt(CAPACIDAD)} MB · Alerta desde {R.fmt_num(cfg['cap_alerta_pct'])} % · Crítico "
+                   f"sobre {R.fmt_num(cfg['cap_critico_pct'])} %. 🔒 Solo el Administrador puede cambiarlos.")
 
 # ---------------------------------------------------------------------------
 # 8. Informe de salida
@@ -1145,7 +1241,7 @@ with tabs[7]:
     k1v = R.k1(dv)
     resumen = [
         _fila("Fecha del informe", datetime.now().replace(microsecond=0), "", datetime.now().strftime("%d/%m/%Y %H:%M")),
-        _fila("Usuario y rol", f"{ss['usuario']} ({ss['rol']})"),
+        _fila("Generado por", f"{ss['cuenta']['nombre']} (usuario {ss['usuario']}) · rol {ss['rol']}"),
         _fila("Registros cargados", len(dv), "registros"),
         _fila("Registros simulados", int(registros["simulado"].sum()), "registros"),
         _fila("K1 datos válidos", round(k1v, 1), "%"),
@@ -1175,7 +1271,8 @@ with tabs[7]:
     xls = INF.excel(resumen, mt, mp, vigentes, kpi, base, dv[~dv["valido"]], bit_salida, dv.drop(columns=["clave"]),
                     equipos=eq_salida, rangos=rangos, cargas=cargas_salida)
     htm = INF.html(resumen, mt, mp, vigentes, kpi.drop(columns=["Valor (número)"]), base, serie_s, CORTE,
-                   equipos=eq_salida.drop(columns=["ID"]), rangos=rangos, limite=LIMITE)
+                   equipos=eq_salida.drop(columns=["ID"]), rangos=rangos, limite=LIMITE,
+                   generado_por=f"{ss['cuenta']['nombre']} ({ss['usuario']}, {ss['rol']})")
     sello = datetime.now().strftime("%Y%m%d_%H%M")
     d1, d2 = st.columns(2)
     d1.download_button("📊 Descargar informe Excel", xls, f"informe_el_torito_{sello}.xlsx",

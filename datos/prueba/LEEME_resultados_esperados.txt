@@ -15,12 +15,20 @@ En Windows (PowerShell), desde la carpeta del proyecto:
 - "py" debe tener las librerías instaladas (py -m pip install -r requirements.txt, ver README) o tener
   activado el entorno virtual del proyecto (.venv\Scripts\Activate.ps1).
 
+CUENTAS PARA LAS PRUEBAS (cuentas de demostración, SOLO PARA USO LOCAL)
+Copie una vez .streamlit\secrets.toml.ejemplo como .streamlit\secrets.toml (ver README, sección 1.1).
+    demo.operador  / demo-operador    (Operador)             -> cargar los 6 archivos
+    demo.encargado / demo-encargado   (Encargado ambiental)  -> revisar, registrar acción y cerrar alertas
+    demo.admin     / demo-admin1      (Administrador)        -> puede hacer todo lo anterior
+El rol viene de la cuenta: para cambiar de rol, "Cerrar sesión" (barra lateral) e ingrese con otra cuenta.
+Cada carga y cada acción queda en la bitácora con el usuario de la cuenta.
+
 LÍNEA BASE
 La línea base oficial es fija: datos hasta el 27/09/2022 (último dato real de la carga inicial). NO la cambie:
 los resultados de abajo se obtienen con esa fecha y con el margen por defecto (10 %).
 
 CÓMO CARGAR
-Rol Operador -> pestaña "Datos de ingreso" -> "Cargar archivos" -> elegir el archivo -> "Agregar a la base".
+Ingrese como demo.operador -> pestaña "Datos de ingreso" -> "Cargar archivos" -> elegir el archivo -> "Agregar a la base".
 Cárguelos uno a la vez y en orden. Cada carga queda registrada en la pestaña "Base de datos".
 Las alertas se ven en la pestaña "Alertas": la tabla muestra el Valor, el "Rango aceptado" (el rango que debía
 cumplir el valor, guardado al emitir la alerta) y el "Desvío" (cuánto se pasó, en unidades y en %). Los números
@@ -83,5 +91,9 @@ Resultado final tras los 6 archivos: 1.969 registros (100 simulados), K1 = 98,8 
 (11 Revisión, 2 Posible superación normativa, 7 Calidad del dato) y 7 cargas en la pestaña "Base de datos"
 (la carga inicial y los 6 archivos).
 
-Al final: descargue el informe Excel y HTML (pestaña "Informe de salida") y revise que aparezcan las alertas,
-con su rango aceptado y desvío, y la matriz recalculada.
+Gestión de las alertas: "Cerrar sesión" e ingrese como demo.encargado -> pestaña "Alertas" -> elija una alerta
+-> "Guardar revisión" -> "Registrar acción" -> "Cerrar alerta". Con demo.operador las alertas se ven, pero no
+aparecen los formularios de gestión.
+
+Al final (con cualquier cuenta): descargue el informe Excel y HTML (pestaña "Informe de salida") y revise que
+aparezcan las alertas, con su rango aceptado y desvío, la matriz recalculada y quién generó el informe.

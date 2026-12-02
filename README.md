@@ -22,12 +22,60 @@ Requisitos: Python 3.11 o superior (probado con Python 3.13; las versiones exact
 # 1) instalar las librerías
 pip install -r requirements.txt          # en Windows: py -m pip install -r requirements.txt
 
-# 2) ejecutar la aplicación
+# 2) cuentas de demostración para uso local (solo la primera vez)
+cp .streamlit/secrets.toml.ejemplo .streamlit/secrets.toml     # en Windows: copy .streamlit\secrets.toml.ejemplo .streamlit\secrets.toml
+
+# 3) ejecutar la aplicación
 streamlit run app.py                     # en Windows: py -m streamlit run app.py
 ```
 
-Se abre en el navegador en `http://localhost:8501`. La primera vez crea la base `datos/monitoreo.db`
-con los 1.869 registros reales de `datos/torito_4_puntos.csv`.
+Se abre en el navegador en `http://localhost:8501` con la **pantalla de ingreso**. La primera vez crea la base
+`datos/monitoreo.db` con los 1.869 registros reales de `datos/torito_4_puntos.csv`. Para cerrarla: **Ctrl + C**
+en la terminal donde se ejecuta.
+
+### 1.1 Ingreso y cuentas
+
+Cada persona ingresa con su **usuario y contraseña**; el **rol viene de la cuenta** (no se elige en la
+aplicación). Las cuentas se definen en los **Secrets de Streamlit**, no en la base de datos (la base de la versión
+web se reinicia; los Secrets no). Si no hay cuentas configuradas, la aplicación no abre y explica cómo hacerlo.
+
+**Cuentas de demostración (SOLO PARA USO LOCAL; en la versión publicada se usan otras):**
+
+| Usuario | Contraseña | Rol |
+|---|---|---|
+| `demo.operador` | `demo-operador` | Operador |
+| `demo.encargado` | `demo-encargado` | Encargado ambiental |
+| `demo.admin` | `demo-admin1` | Administrador |
+
+Vienen en `.streamlit/secrets.toml.ejemplo` (con las contraseñas cifradas). `.streamlit/secrets.toml` no se sube
+al repositorio (está en `.gitignore`).
+
+**Crear una cuenta nueva** (en la carpeta del proyecto):
+
+```bash
+py crear_usuario.py          # o: .venv\Scripts\python.exe crear_usuario.py
+```
+
+Pide usuario, nombre, rol y contraseña (dos veces, mínimo 8 caracteres, sin mostrarla) e imprime un bloque como:
+
+```toml
+[usuarios.operador1]
+nombre = "Nombre Apellido"
+rol = "Operador"            # Operador | Encargado ambiental | Administrador
+clave = "pbkdf2_sha256$260000$<sal>$<hash>"
+```
+
+- **Local**: pegue el bloque al final de `.streamlit/secrets.toml` y vuelva a cargar la página.
+- **Streamlit Cloud**: en <https://share.streamlit.io> → la aplicación → **⋮ → Settings → Secrets**, pegue el
+  bloque y presione **Save** (los cambios se aplican en aproximadamente un minuto, sin volver a publicar).
+
+Detalles de seguridad: las contraseñas se guardan cifradas con PBKDF2-HMAC-SHA256 (sal aleatoria de 16 bytes,
+260.000 iteraciones) y se comparan con `hmac.compare_digest`; nunca se guardan en texto. El usuario no distingue
+mayúsculas y la contraseña sí. El mensaje de error es siempre «Usuario o contraseña incorrectos». Tras **5
+intentos fallidos** con un mismo usuario, ese usuario queda **bloqueado 5 minutos** (en todas las sesiones del
+servidor). Tras **30 minutos sin actividad** se vuelve a pedir el ingreso. La bitácora registra los inicios y
+cierres de sesión, los intentos fallidos (con el usuario intentado) y los bloqueos. **Cambiar una contraseña o
+borrar una cuenta** se hace editando los Secrets (crear el hash nuevo con `crear_usuario.py`).
 
 **Migración automática.** Una base creada con una versión anterior se actualiza sola al abrir la aplicación,
 sin perder registros, alertas ni bitácora: se crean las tablas nuevas (`equipos`, `configuracion`, `cargas`)
@@ -38,7 +86,7 @@ Casos de prueba automáticos (incluyen los archivos de ejemplo de `datos/prueba/
 están en `datos/prueba/LEEME_resultados_esperados.txt`):
 
 ```bash
-pytest test_reglas.py -q          # 81 pruebas
+pytest -q          # 115 pruebas (test_reglas.py: cálculos y base; test_acceso.py: ingreso, contraseñas y permisos)
 ```
 
 ## 2. Variables de ingreso
@@ -184,14 +232,18 @@ prueba manuales (archivos de ejemplo con su resultado esperado) se entregan apar
 
 ## 7. Roles
 
-- **Operador**: carga archivos, ingresa campañas y corrige datos.
+El rol viene de la cuenta con la que se ingresa (sección 1.1) y se verifica **en el servidor** en cada acción
+(no basta con ocultar botones): si un rol sin permiso intentara la acción, no se guarda nada.
+
+- **Operador**: carga archivos, ingresa campañas y corrige datos. Ve las alertas y los valores de la configuración,
+  pero no ve los formularios de gestión de alertas ni los controles de configuración.
 - **Encargado ambiental**: revisa, registra acciones y cierra alertas; cambia la configuración oficial (margen,
-  línea base, límite, umbrales) y los equipos. No ve los formularios de carga, campaña ni corrección (en su lugar,
-  un aviso).
+  línea base, límite, umbrales y puntajes de la matriz) y los equipos. No ve los formularios de carga, campaña ni
+  corrección (en su lugar, un aviso).
 - **Administrador**: todo lo anterior, además de la capacidad contratada y los rangos de uso de la base. En la versión oficial no existe un botón para borrar la base: los datos,
   las alertas y la bitácora no se pueden eliminar desde la aplicación.
 
-Cada acción queda registrada en la bitácora (quién, cuándo y qué). Las escrituras en la base pasan por un
+Cada acción queda registrada en la bitácora (quién, cuándo y qué) con el usuario de la cuenta. Las escrituras en la base pasan por un
 candado, por lo que varios clics seguidos no dejan la base a medias.
 
 ## 7.1 Modo oscuro
@@ -203,11 +255,14 @@ usan texto oscuro fijo para leerse en los dos modos. El navegador recuerda la el
 ## 8. Publicación en un sitio seguro (entrega final)
 
 Opción recomendada: **Streamlit Community Cloud** (gratuito, con HTTPS).
-1. Crear un repositorio en GitHub y subir esta carpeta completa (el `.gitignore` excluye la base local y la contraseña).
+1. Crear un repositorio en GitHub y subir esta carpeta completa (el `.gitignore` excluye la base local y
+   `.streamlit/secrets.toml`).
 2. Entrar a <https://share.streamlit.io> con la cuenta de GitHub → **Create app** → elegir el repositorio,
    la rama `main` y el archivo `app.py`.
-3. En **Advanced settings** elegir **Python 3.13** (la versión probada) y, en **Secrets**, pegar `APP_PASSWORD = "una-clave"` para exigir contraseña.
-4. **Deploy**. La aplicación queda en una dirección `https://<nombre>.streamlit.app`.
+3. En **Advanced settings** elegir **Python 3.13** (la versión probada) y, en **Secrets**, pegar las cuentas de la
+   versión publicada (bloques `[usuarios.…]` creados con `crear_usuario.py`, con contraseñas **distintas** de las
+   de demostración). Si la aplicación ya está publicada: **⋮ → Settings → Secrets**.
+4. **Deploy**. La aplicación queda en una dirección `https://<nombre>.streamlit.app` y pide usuario y contraseña.
 
 Si el servidor se reinicia, la base se vuelve a crear automáticamente con los datos reales (las alertas
 gestionadas se pierden; para conservarlas habría que usar una base externa).
@@ -215,15 +270,18 @@ gestionadas se pierden; para conservarlas habría que usar una base externa).
 ## 9. Estructura
 
 ```
-app.py              interfaz (pestañas)
+app.py              interfaz (pantalla de ingreso y pestañas)
+acceso.py           cuentas, contraseñas cifradas, permisos por rol, bloqueo e inactividad (sin Streamlit)
+crear_usuario.py    crea una cuenta e imprime el bloque para los Secrets
 reglas.py           validación, línea base, alertas, KPI, matriz, carga de archivos y campañas
                     (sin Streamlit, probado con pytest)
 almacen.py          base SQLite: registros, alertas, bitácora, equipos, configuración y cargas
                     (escrituras protegidas con un candado; migración automática de bases antiguas)
 informe.py          informe de salida (Excel y HTML) y HTML del dashboard
-test_reglas.py      81 casos de prueba
+test_reglas.py      81 casos de prueba (cálculos y base de datos)
+test_acceso.py      34 casos de prueba (ingreso, contraseñas, bloqueo, formato de los Secrets y permisos)
 datos/prueba/       6 archivos de prueba (simulados) y LEEME_resultados_esperados.txt
 datos/torito_4_puntos.csv   1.869 registros reales de los 4 puntos
 requirements.txt    librerías
-.streamlit/         temas claro y oscuro, y ejemplo de contraseña
+.streamlit/         temas claro y oscuro, y secrets.toml.ejemplo con las cuentas de demostración local
 ```

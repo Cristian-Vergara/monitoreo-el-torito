@@ -19,6 +19,7 @@ from datetime import datetime
 
 import pandas as pd
 
+import acceso as AC
 import reglas as R
 
 CARPETA = os.path.dirname(os.path.abspath(__file__))
@@ -134,8 +135,10 @@ def insertar_registros(con, df: pd.DataFrame) -> int:
         return _insertar_sin_confirmar(con, df)
 
 
-def insertar_con_carga(con, df: pd.DataFrame, usuario: str, origen: str) -> int:
+def insertar_con_carga(con, df: pd.DataFrame, usuario: str, origen: str, rol: str | None = None) -> int:
     """Inserta registros y deja la carga en la tabla 'cargas' (tamaño de la base antes y después, en MB)."""
+    if rol is not None:                       # desde la app siempre se indica el rol de la sesión
+        AC.exigir(rol, "cargar_datos")
     with _CANDADO:
         antes = tamano_mb(con)
         n = insertar_registros(con, df)
@@ -176,6 +179,7 @@ def leer_registros(con) -> pd.DataFrame:
 
 
 def actualizar_valor(con, id_registro: int, nuevo_valor: float, usuario: str, rol: str, motivo: str):
+    AC.exigir(rol, "cargar_datos")
     with _CANDADO:
         anterior = con.execute("SELECT valor FROM registros WHERE id=?", (id_registro,)).fetchone()
         if anterior is None:
@@ -216,6 +220,7 @@ def leer_alertas(con) -> pd.DataFrame:
 
 
 def revisar_alerta(con, id_alerta, responsable, decision, usuario, rol):
+    AC.exigir(rol, "gestionar_alertas")
     with _CANDADO:
         with con:
             con.execute("UPDATE alertas SET responsable=?, decision=?, revisada=?, estado=? WHERE id=?",
@@ -224,6 +229,7 @@ def revisar_alerta(con, id_alerta, responsable, decision, usuario, rol):
 
 
 def accion_alerta(con, id_alerta, accion, usuario, rol):
+    AC.exigir(rol, "gestionar_alertas")
     with _CANDADO:
         with con:
             con.execute("UPDATE alertas SET accion=?, fecha_accion=?, estado=? WHERE id=?",
@@ -232,6 +238,7 @@ def accion_alerta(con, id_alerta, accion, usuario, rol):
 
 
 def cerrar_alerta(con, id_alerta, verificacion, usuario, rol):
+    AC.exigir(rol, "gestionar_alertas")
     with _CANDADO:
         with con:
             con.execute("UPDATE alertas SET verificacion=?, cerrada=?, estado=? WHERE id=?",
@@ -288,6 +295,7 @@ def guardar_equipos(con, equipos: pd.DataFrame, usuario: str, rol: str) -> int:
 
     Lanza ValueError con los errores en español si la tabla no es válida. Cada cambio queda en la bitácora
     con el valor anterior y el nuevo. Devuelve el número de cambios."""
+    AC.exigir(rol, "configurar")
     errores = R.validar_equipos(equipos)
     if errores:
         raise ValueError("\n".join(errores))
@@ -327,6 +335,7 @@ def guardar_equipos(con, equipos: pd.DataFrame, usuario: str, rol: str) -> int:
 def restablecer_equipos(con, usuario: str, rol: str) -> bool:
     """Reemplaza la tabla de equipos por los equipos iniciales (una transacción) y deja UNA entrada en la
     bitácora con los equipos anteriores → iniciales. Devuelve False si ya estaban los iniciales."""
+    AC.exigir(rol, "configurar")
     with _CANDADO:
         antes = [list(r) for r in con.execute(
             "SELECT nombre, tipo, cantidad, potencia_w, horas_dia, dias_mes, activo FROM equipos ORDER BY id")]
@@ -365,6 +374,9 @@ def guardar_config(con, cambios: dict, usuario: str, rol: str) -> int:
     """Guarda juntas las claves que cambiaron y deja UNA entrada en la bitácora con todos los cambios
     (anterior → nuevo). Valida la configuración completa resultante; lanza ValueError (en español) si no es
     válida y entonces no guarda nada. Devuelve el número de claves cambiadas."""
+    AC.exigir(rol, "configurar")
+    if any(k in R.CLAVES_CAPACIDAD for k in cambios):
+        AC.exigir(rol, "configurar_capacidad")
     with _CANDADO:
         actual = leer_config(con)
         nueva = dict(actual)
